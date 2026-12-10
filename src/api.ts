@@ -17,12 +17,16 @@ import type {
   RobloxInstallStatus,
   RobloxInstanceInfo,
   ServerListPage,
+  UpdateCheckResult,
 } from "./types";
 
 export const api = {
   // App Info, Pre-Flight & Update Checker
   getAppVersion: () => invoke<string>("get_app_version"),
   checkRobloxInstall: () => invoke<RobloxInstallStatus>("check_roblox_install"),
+  checkUpdatePolicy: () => invoke<UpdateCheckResult>("check_update_policy"),
+  installAppUpdate: (downloadUrl: string, checksumUrl: string) =>
+    invoke<void>("install_app_update", { downloadUrl, checksumUrl }),
   checkLatestRelease: () => invoke<ReleaseUpdateInfo>("check_latest_release"),
 
   // App Lock

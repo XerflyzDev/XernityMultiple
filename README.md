@@ -4,8 +4,12 @@ A lightweight, native Windows **Roblox Multi-Instance & Account Manager** built 
 
 > Clean & safe by design: XernityMultiple does **not** modify FastFlags (`ClientAppSettings.json`) or inject into Roblox client memory.
 
-## Features (v1.4.0)
+## Features (v1.5.0)
 
+- **Force Update Policy & 1-Click Verified Self-Updater**
+  - **1-Click In-App Updater**: Click the Sidebar `Update vX.Y.Z` button (or **Update Now** on a forced update screen) to download `XernityMultiple.exe` directly from GitHub Releases with live progress, constant-time **SHA-256 verification** (`subtle::ConstantTimeEq`) against `SHA256SUMS.txt`, atomic zero-script Windows `.exe` self-replacement, and automatic clean restart + `.old` cleanup.
+  - **Strict URL & Redirect Guard**: Refuses any policy, download, or checksum URL outside `https://github.com/XerflyzDev/XernityMultiple/releases/` and enforces HTTPS-only GitHub redirects.
+  - **Force Update Enforcement (Offline-Safe)**: Checks `update-policy.json` on startup (and stays fully usable offline if GitHub is unreachable). When `currentVersion < minVersion`, both the UI (non-dismissible **Update Required** screen) and Rust backend block launching or account changes until updated.
 - **Dual-Mode Multi-Roblox Engine & Pre-Flight Checks**
   - Holds `ROBLOX_singletonEvent` and `ROBLOX_singletonMutex` on startup so multiple Roblox Player windows can run simultaneously.
   - Active **Unlock Running Clients** handle sweeper (`NtQuerySystemInformation` + `DuplicateHandle`) closes singleton handles in already-running `RobloxPlayerBeta.exe` processes.
@@ -52,3 +56,13 @@ npm run tauri dev
 npm run tauri -- build --no-bundle
 ```
 The compiled standalone executable is output to `src-tauri\target\release\xernity-multiple.exe`.
+
+## Triggering a Force Update (Maintainer Guide)
+
+XernityMultiple checks `https://raw.githubusercontent.com/XerflyzDev/XernityMultiple/main/update-policy.json` alongside GitHub `releases/latest` on startup.
+
+1. Publish a GitHub Release containing `XernityMultiple.exe` and `SHA256SUMS.txt` (generated with the exact SHA-256 of `XernityMultiple.exe`).
+2. Edit `update-policy.json` in the repository root and push to `main`:
+   - Raise `"latestVersion"` to advertise an optional 1-click update in the Sidebar.
+   - Raise `"minVersion"` to require all older clients (`currentVersion < minVersion`) to update via the full-screen **Update Required** flow before continuing.
+   - Customize `"message"` to explain the security fix or release highlights.

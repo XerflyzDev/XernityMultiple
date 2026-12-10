@@ -1,5 +1,5 @@
 use rand::Rng;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::OnceLock;
@@ -930,70 +930,5 @@ pub async fn get_public_servers(
     Ok(ServerListPage {
         next_page_cursor: parsed.next_page_cursor,
         servers,
-    })
-}
-
-fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
-    let cleaned = version.trim().trim_start_matches('v').trim_start_matches('V');
-    let core = cleaned.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
-}
-
-pub async fn check_latest_release() -> Result<ReleaseUpdateInfo, String> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let client = http_client()?;
-
-    let resp = client
-        .get("https://api.github.com/repos/XerflyzDev/XernityMultiple/releases/latest")
-        .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, format!("XernityMultiple/{}", current_version))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to check for updates: {}", e))?;
-
-    if !resp.status().is_success() {
-        return Err(format!(
-            "GitHub release check failed (HTTP {})",
-            resp.status().as_u16()
-        ));
-    }
-
-    #[derive(Deserialize)]
-    struct GitHubRelease {
-        tag_name: String,
-        html_url: Option<String>,
-    }
-
-    let rel: GitHubRelease = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse GitHub release metadata: {}", e))?;
-
-    let latest_version = rel
-        .tag_name
-        .trim()
-        .trim_start_matches('v')
-        .trim_start_matches('V')
-        .to_string();
-
-    let has_update = match (parse_semver(&latest_version), parse_semver(&current_version)) {
-        (Some(latest), Some(current)) => latest > current,
-        _ => false,
-    };
-
-    let release_url = rel
-        .html_url
-        .filter(|u| u.starts_with("https://github.com/XerflyzDev/XernityMultiple/"))
-        .unwrap_or_else(|| "https://github.com/XerflyzDev/XernityMultiple/releases".to_string());
-
-    Ok(ReleaseUpdateInfo {
-        current_version,
-        latest_version,
-        has_update,
-        release_url,
     })
 }

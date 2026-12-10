@@ -171,3 +171,23 @@ export interface ReleaseUpdateInfo {
   hasUpdate: boolean;
   releaseUrl: string;
 }
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  minVersion: string;
+  hasUpdate: boolean;
+  forceUpdate: boolean;
+  releaseUrl: string;
+  downloadUrl: string;
+  checksumUrl: string;
+  message: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "verifying" | "installing" | "restarting" | "error";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+  message: string;
+}

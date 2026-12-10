@@ -15,7 +15,7 @@ import {
 import type {
   DiscordRpcStatus,
   MultiRobloxStatus,
-  ReleaseUpdateInfo,
+  UpdateCheckResult,
 } from "../types";
 
 export type NavTab = "accounts" | "instances" | "servers" | "settings";
@@ -24,8 +24,8 @@ interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   appVersion: string;
-  updateInfo: ReleaseUpdateInfo | null;
-  onOpenUpdateUrl: (url: string) => void;
+  updateInfo: UpdateCheckResult | null;
+  onOpenUpdateModal: () => void;
   multiStatus: MultiRobloxStatus | null;
   onToggleMulti: (enabled: boolean) => void;
   onSweepHandles: () => void;
@@ -47,7 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   appVersion,
   updateInfo,
-  onOpenUpdateUrl,
+  onOpenUpdateModal,
   multiStatus,
   onToggleMulti,
   onSweepHandles,
@@ -166,9 +166,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="px-3 pt-2.5">
             <button
               type="button"
-              onClick={() => onOpenUpdateUrl(updateInfo.releaseUrl)}
+              onClick={onOpenUpdateModal}
               className="w-full px-2.5 py-1.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] font-medium text-foreground flex items-center justify-between gap-1.5 transition-colors"
-              title={`Open release ${updateInfo.latestVersion} on GitHub`}
+              title={`Install XernityMultiple ${
+                updateInfo.latestVersion.startsWith("v")
+                  ? updateInfo.latestVersion
+                  : `v${updateInfo.latestVersion}`
+              }`}
             >
               <span className="flex items-center gap-1.5 min-w-0">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />

@@ -6,6 +6,7 @@ mod multi_roblox;
 mod roblox_api;
 mod security;
 mod storage;
+mod updater;
 mod watchdog;
 mod window_manager;
 
@@ -23,6 +24,7 @@ use storage::{AccountPublic, AppDataStore, AppSettings, GamePreset, StoredAccoun
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use updater::UpdateCheckResult;
 use uuid::Uuid;
 use watchdog::WatchdogTracker;
 use window_manager::{MonitorInfo, RobloxInstallStatus, RobloxInstanceInfo};
@@ -40,6 +42,7 @@ pub struct AppState {
     pub watchdog: WatchdogTracker,
     pub discord_rpc: DiscordRpcManager,
     pub unlocked: AtomicBool,
+    pub update_required: AtomicBool,
     pub launch_cancel: AtomicBool,
     pub unlock_guard: Mutex<UnlockRateLimit>,
 }
@@ -63,6 +66,15 @@ impl AppState {
 fn require_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
     if !state.is_unlocked() {
         return Err("Application is locked. Unlock with your master password first.".to_string());
+    }
+    Ok(())
+}
+
+fn require_not_outdated(state: &State<'_, AppState>) -> Result<(), String> {
+    if state.update_required.load(Ordering::Acquire) {
+        return Err(
+            "A required update is available. Please update XernityMultiple to continue.".to_string(),
+        );
     }
     Ok(())
 }
@@ -350,9 +362,40 @@ fn check_roblox_install(state: State<'_, AppState>) -> Result<RobloxInstallStatu
 }
 
 #[tauri::command]
+async fn check_update_policy(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    let res = updater::check_update_policy().await?;
+    state
+        .update_required
+        .store(res.force_update, Ordering::Release);
+    Ok(res)
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    checksum_url: String,
+) -> Result<(), String> {
+    if !state.update_required.load(Ordering::Acquire) {
+        require_unlocked(&state)?;
+    }
+    updater::install_update(app, download_url, checksum_url).await
+}
+
+#[tauri::command]
 async fn check_latest_release(state: State<'_, AppState>) -> Result<ReleaseUpdateInfo, String> {
     require_unlocked(&state)?;
-    roblox_api::check_latest_release().await
+    let policy = updater::check_update_policy().await?;
+    state
+        .update_required
+        .store(policy.force_update, Ordering::Release);
+    Ok(ReleaseUpdateInfo {
+        current_version: policy.current_version,
+        latest_version: policy.latest_version,
+        has_update: policy.has_update,
+        release_url: policy.release_url,
+    })
 }
 
 #[tauri::command]
@@ -379,6 +422,7 @@ async fn add_account_by_cookie(
     state: State<'_, AppState>,
 ) -> Result<AccountPublic, String> {
     require_unlocked(&state)?;
+    require_not_outdated(&state)?;
     let clean = Zeroizing::new(roblox_api::sanitize_cookie(&cookie));
     let user = roblox_api::validate_cookie(&clean)
         .await
@@ -400,6 +444,7 @@ async fn bulk_import_cookies(
     state: State<'_, AppState>,
 ) -> Result<BulkImportResult, String> {
     require_unlocked(&state)?;
+    require_not_outdated(&state)?;
     let grp = group
         .map(|g| g.trim().to_string())
         .filter(|g| !g.is_empty())
@@ -479,6 +524,7 @@ async fn open_browser_login(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     require_unlocked(&state)?;
+    require_not_outdated(&state)?;
     browser_login::open_roblox_login_window(app, group.unwrap_or_else(|| "Default".to_string()))
         .await
 }
@@ -491,6 +537,7 @@ fn update_account_meta(
     state: State<'_, AppState>,
 ) -> Result<AccountPublic, String> {
     require_unlocked(&state)?;
+    require_not_outdated(&state)?;
     let mut store = state.store.lock().unwrap();
     let acc = store
         .accounts
@@ -511,6 +558,7 @@ fn update_account_meta(
 #[tauri::command]
 fn remove_account(id: String, state: State<'_, AppState>) -> Result<(), String> {
     require_unlocked(&state)?;
+    require_not_outdated(&state)?;
     let mut store = state.store.lock().unwrap();
     store.accounts.retain(|a| a.id != id);
     storage::save_store(&store)
@@ -651,6 +699,7 @@ async fn import_encrypted_backup(
     state: State<'_, AppState>,
 ) -> Result<BackupImportSummary, String> {
     require_unlocked(&state)?;
+    require_not_outdated(&state)?;
 
     let pwd = Zeroizing::new(password);
     let plain_json = Zeroizing::new(
@@ -741,7 +790,13 @@ fn reconnect_discord_rpc(state: State<'_, AppState>) -> Result<DiscordRpcStatus,
 
 #[tauri::command]
 fn open_external_url(url: String, state: State<'_, AppState>) -> Result<(), String> {
-    require_unlocked(&state)?;
+    if !state.is_unlocked() {
+        let allowed_during_force_update = state.update_required.load(Ordering::Acquire)
+            && updater::is_trusted_release_url(&url);
+        if !allowed_during_force_update {
+            require_unlocked(&state)?;
+        }
+    }
     window_manager::open_https_url(&url)
 }
 
@@ -804,6 +859,7 @@ async fn launch_accounts(
     state: State<'_, AppState>,
 ) -> Result<Vec<LaunchProgressEvent>, String> {
     require_unlocked(&state)?;
+    require_not_outdated(&state)?;
 
     if req.account_ids.is_empty() {
         return Err("Select at least one account to launch.".to_string());
@@ -1197,6 +1253,8 @@ fn focus_existing_app_instance() -> bool {
 }
 
 pub fn run() {
+    updater::handle_post_update_startup();
+
     if focus_existing_app_instance() {
         return;
     }
@@ -1223,6 +1281,7 @@ pub fn run() {
         watchdog: WatchdogTracker::new(),
         discord_rpc,
         unlocked: AtomicBool::new(starts_unlocked),
+        update_required: AtomicBool::new(false),
         launch_cancel: AtomicBool::new(false),
         unlock_guard: Mutex::new(UnlockRateLimit::default()),
     };
@@ -1389,6 +1448,8 @@ pub fn run() {
             toggle_multi_roblox,
             sweep_singleton_handles,
             check_roblox_install,
+            check_update_policy,
+            install_app_update,
             check_latest_release,
             cancel_batch_launch,
             list_accounts,

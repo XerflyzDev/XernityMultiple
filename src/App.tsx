@@ -14,9 +14,10 @@ import type {
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
-  ReleaseUpdateInfo,
   RobloxInstallStatus,
   RobloxInstanceInfo,
+  UpdateCheckResult,
+  UpdateProgressEvent,
   WatchdogEvent,
 } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
@@ -25,6 +26,7 @@ import { InstancesView } from "./components/InstancesView";
 import { ServersView } from "./components/ServersView";
 import { SettingsView } from "./components/SettingsView";
 import { LockScreen } from "./components/LockScreen";
+import { UpdateModal } from "./components/UpdateModal";
 
 interface ToastItem {
   id: number;
@@ -66,8 +68,12 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.4.0");
-  const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(null);
+  const [appVersion, setAppVersion] = useState("1.5.0");
+  const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [robloxInstall, setRobloxInstall] = useState<RobloxInstallStatus | null>(null);
   const [checkingRobloxInstall, setCheckingRobloxInstall] = useState(false);
 
@@ -103,7 +109,6 @@ export const App: React.FC = () => {
   const [loginWindowOpen, setLoginWindowOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounter = useRef(0);
-  const releaseCheckedRef = useRef(false);
 
   const isUnlocked = bootLoaded && (!appLock.enabled || appLock.unlocked);
 
@@ -173,27 +178,29 @@ export const App: React.FC = () => {
 
     // Non-blocking Roblox installation pre-flight check
     checkRobloxInstall();
-
-    // Non-blocking GitHub release check (once per session)
-    if (!releaseCheckedRef.current) {
-      releaseCheckedRef.current = true;
-      api
-        .checkLatestRelease()
-        .then((info) => setUpdateInfo(info))
-        .catch(() => {
-          // ignore network/rate-limit errors
-        });
-    }
   }, [pushToast, checkRobloxInstall]);
 
-  // Step 1: Verify lock status & version BEFORE rendering shell or hydrating any data
+  // Step 1: Verify lock status, version & update policy on startup
   useEffect(() => {
     let cancelled = false;
+
+    // Non-blocking update policy check (offline-safe; immediately blocks if forceUpdate === true)
+    api
+      .checkUpdatePolicy()
+      .then((policy) => {
+        if (!cancelled) {
+          setUpdatePolicy(policy);
+        }
+      })
+      .catch(() => {
+        // Offline or GitHub unreachable — stay usable offline
+      });
+
     (async () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.4.0"),
+          api.getAppVersion().catch(() => "1.5.0"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);
@@ -212,6 +219,34 @@ export const App: React.FC = () => {
       cancelled = true;
     };
   }, [pushToast]);
+
+  // Always-active listener for self-updater progress (works even when locked or force-updated)
+  useEffect(() => {
+    let disposed = false;
+    let unsub: (() => void) | null = null;
+    listen<UpdateProgressEvent>("update-progress", (evt) => {
+      const payload = evt.payload;
+      setUpdateProgress(payload);
+      if (payload.stage === "error") {
+        setUpdateError(payload.message);
+        setUpdateInstalling(false);
+      }
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unsub = fn;
+        }
+      })
+      .catch(() => {
+        // ignore if not in Tauri runtime
+      });
+    return () => {
+      disposed = true;
+      if (unsub) unsub();
+    };
+  }, []);
 
   // Step 2: Hydrate all application data ONLY once unlocked
   useEffect(() => {
@@ -619,6 +654,25 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleInstallUpdate = async () => {
+    if (!updatePolicy || updateInstalling) return;
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    setUpdateProgress({
+      stage: "verifying",
+      downloadedBytes: 0,
+      totalBytes: null,
+      percent: 0,
+      message: "Preparing verified update...",
+    });
+    try {
+      await api.installAppUpdate(updatePolicy.downloadUrl, updatePolicy.checksumUrl);
+    } catch (err) {
+      setUpdateError(String(err));
+      setUpdateInstalling(false);
+    }
+  };
+
   const handleSavePreset = async (name: string) => {
     try {
       const p = await api.savePreset({
@@ -714,6 +768,20 @@ export const App: React.FC = () => {
     return <div className="h-screen w-screen bg-background" />;
   }
 
+  if (updatePolicy?.forceUpdate) {
+    return (
+      <UpdateModal
+        updateInfo={updatePolicy}
+        forced={true}
+        progress={updateProgress}
+        installing={updateInstalling}
+        error={updateError}
+        onInstallNow={handleInstallUpdate}
+        onOpenGitHub={() => handleOpenUpdateUrl(updatePolicy.releaseUrl)}
+      />
+    );
+  }
+
   if (appLock.enabled && !appLock.unlocked) {
     return <LockScreen onUnlock={handleUnlock} />;
   }
@@ -727,8 +795,12 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         appVersion={appVersion}
-        updateInfo={updateInfo}
-        onOpenUpdateUrl={handleOpenUpdateUrl}
+        updateInfo={updatePolicy}
+        onOpenUpdateModal={() => {
+          setUpdateError(null);
+          setUpdateProgress(null);
+          setUpdateModalOpen(true);
+        }}
         multiStatus={multiStatus}
         onToggleMulti={handleToggleMulti}
         onSweepHandles={handleSweepHandles}
@@ -897,6 +969,20 @@ export const App: React.FC = () => {
           />
         )}
       </main>
+
+      {/* Optional 1-Click Self-Updater Modal */}
+      {updateModalOpen && updatePolicy && (
+        <UpdateModal
+          updateInfo={updatePolicy}
+          forced={false}
+          progress={updateProgress}
+          installing={updateInstalling}
+          error={updateError}
+          onInstallNow={handleInstallUpdate}
+          onOpenGitHub={() => handleOpenUpdateUrl(updatePolicy.releaseUrl)}
+          onClose={() => setUpdateModalOpen(false)}
+        />
+      )}
 
       {/* Toast Stack */}
       <div className="fixed top-3.5 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
