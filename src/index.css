@@ -1,14 +1,93 @@
 @import "tailwindcss";
 
-@layer base {
-  :root {
-    color-scheme: dark;
-    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-  }
+/* Vercel theme tokens by @serafimcloud (21st.dev/@serafimcloud/themes/vercel) */
+:root,
+.light {
+  --radius: 0.5rem;
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0 0 0);
+  --primary: oklch(0 0 0);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.94 0 0);
+  --secondary-foreground: oklch(0 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.44 0 0);
+  --accent: oklch(0.94 0 0);
+  --accent-foreground: oklch(0 0 0);
+  --destructive: oklch(0.63 0.19 23.03);
+  --destructive-foreground: oklch(1 0 0);
+  --border: oklch(0.92 0 0);
+  --input: oklch(0.92 0 0);
+  --ring: oklch(0 0 0);
+  --sidebar: oklch(0.985 0 0);
+  --surface-subtle: oklch(0.965 0 0);
+  color-scheme: light;
+}
 
+.dark {
+  --radius: 0.5rem;
+  --background: oklch(0 0 0);
+  --foreground: oklch(1 0 0);
+  --card: oklch(0.14 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover: oklch(0.14 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --primary: oklch(1 0 0);
+  --primary-foreground: oklch(0 0 0);
+  --secondary: oklch(0.25 0 0);
+  --secondary-foreground: oklch(1 0 0);
+  --muted: oklch(0.23 0 0);
+  --muted-foreground: oklch(0.72 0 0);
+  --accent: oklch(0.32 0 0);
+  --accent-foreground: oklch(1 0 0);
+  --destructive: oklch(0.69 0.2 23.91);
+  --destructive-foreground: oklch(1 0 0);
+  --border: oklch(0.26 0 0);
+  --input: oklch(0.26 0 0);
+  --ring: oklch(0.72 0 0);
+  --sidebar: oklch(0.08 0 0);
+  --surface-subtle: oklch(0.11 0 0);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-surface-subtle: var(--surface-subtle);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: "Geist", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Geist Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
   * {
     box-sizing: border-box;
-    border-color: #1e2433;
+    border-color: var(--border);
   }
 
   html,
@@ -18,9 +97,15 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #0b0d12;
-    color: #e6eaf2;
-    caret-color: #22d3ee;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    caret-color: var(--foreground);
+  }
+
+  ::selection {
+    background-color: var(--foreground);
+    color: var(--background);
   }
 
   input,
@@ -38,7 +123,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid #22d3ee;
+    outline: 2px solid var(--ring);
     outline-offset: 1px;
   }
 }
@@ -47,21 +132,21 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom themed scrollbars */
+/* Vercel neutral hairline scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0d1017;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #252d3f;
-  border-radius: 4px;
+  background: var(--border);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #364159;
+  background: var(--muted-foreground);
 }

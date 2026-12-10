@@ -26,18 +26,18 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlock }) => {
   };
 
   return (
-    <div className="h-screen w-screen bg-[#0B0D12] text-[#E6EAF2] flex items-center justify-center p-6 select-none">
-      <div className="w-full max-w-sm rounded-xl bg-[#0F131C] border border-[#242D42] p-6 shadow-2xl">
+    <div className="h-screen w-screen bg-background text-foreground flex items-center justify-center p-6 select-none">
+      <div className="w-full max-w-sm rounded-xl bg-card border border-border p-6 shadow-xl">
         <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-lg bg-[#111827] border border-cyan-500/40 flex items-center justify-center">
-            <Lock className="w-4 h-4 text-cyan-400" />
+          <div className="w-10 h-10 rounded-lg bg-secondary border border-border flex items-center justify-center">
+            <Lock className="w-4 h-4 text-foreground" />
           </div>
           <div>
-            <h1 className="text-[15px] font-semibold text-[#F8FAFC] tracking-[-0.02em]">
+            <h1 className="text-[15px] font-semibold text-foreground tracking-[-0.02em]">
               XernityMultiple Locked
             </h1>
-            <p className="text-[12px] text-[#8490A7]">
-              Enter your Master Password to access accounts
+            <p className="text-[12px] text-muted-foreground">
+              Enter your Master Password to continue
             </p>
           </div>
         </div>
@@ -50,13 +50,13 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlock }) => {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Master Password"
               autoFocus
-              className="w-full h-10 px-3 rounded-md bg-[#0B0E15] border border-[#283248] text-[13px] text-[#F8FAFC] placeholder:text-[#5B677E] focus:border-cyan-500/60"
+              className="w-full h-10 px-3 rounded-md bg-background border border-input text-[13px] text-foreground placeholder:text-muted-foreground focus:border-ring"
             />
           </div>
 
           {error && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-rose-950/40 border border-rose-500/35 text-[12px] text-rose-200">
-              <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <div className="flex items-center gap-2 px-3 py-2 rounded-md bg-destructive/10 border border-destructive/40 text-[12px] text-destructive">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>{error}</span>
             </div>
           )}
@@ -64,7 +64,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({ onUnlock }) => {
           <button
             type="submit"
             disabled={busy || !password}
-            className="w-full h-9 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[#071018] text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-45"
+            className="w-full h-9 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[13px] font-medium flex items-center justify-center gap-1.5 transition-opacity disabled:opacity-40"
           >
             {busy ? "Verifying..." : "Unlock"}
             <ArrowRight className="w-4 h-4" />

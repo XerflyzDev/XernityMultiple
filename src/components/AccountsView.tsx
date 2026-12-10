@@ -77,40 +77,40 @@ function presenceLabel(acc: AccountPublic): {
   if (!acc.isValid) {
     return {
       text: "Expired",
-      dotClass: "bg-rose-500",
-      textClass: "text-rose-400",
+      dotClass: "bg-destructive",
+      textClass: "text-destructive",
     };
   }
   switch (acc.presenceType) {
     case 2:
       return {
         text: acc.lastLocation || "In Game",
-        dotClass: "bg-emerald-400",
-        textClass: "text-emerald-300",
+        dotClass: "bg-emerald-500",
+        textClass: "text-foreground",
       };
     case 1:
       return {
         text: "Website",
-        dotClass: "bg-cyan-400",
-        textClass: "text-cyan-300",
+        dotClass: "bg-blue-500",
+        textClass: "text-foreground",
       };
     case 3:
       return {
         text: "In Studio",
-        dotClass: "bg-amber-400",
-        textClass: "text-amber-300",
+        dotClass: "bg-amber-500",
+        textClass: "text-foreground",
       };
     case 0:
       return {
         text: "Offline",
-        dotClass: "bg-[#5A657A]",
-        textClass: "text-[#8B97AE]",
+        dotClass: "bg-muted-foreground/50",
+        textClass: "text-muted-foreground",
       };
     default:
       return {
         text: "Ready",
-        dotClass: "bg-emerald-500/80",
-        textClass: "text-[#A7B2C7]",
+        dotClass: "bg-emerald-500",
+        textClass: "text-muted-foreground",
       };
   }
 }
@@ -278,25 +278,25 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Top Action Bar */}
-      <header className="h-14 px-5 border-b border-[#1E2433] bg-[#0D1017] flex items-center justify-between gap-3 shrink-0">
+      <header className="h-14 px-5 border-b border-border bg-background flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-[#F8FAFC]">
+          <h1 className="text-[15px] font-semibold tracking-[-0.025em] text-foreground">
             Accounts
           </h1>
           <div className="relative w-48">
-            <Search className="w-3.5 h-3.5 text-[#6D7991] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter username, note..."
-              className="w-full h-8 pl-8 pr-2.5 rounded-md bg-[#121621] border border-[#252D3F] text-[12.5px] text-[#E6EAF2] placeholder:text-[#66738A] focus:border-cyan-500/60"
+              className="w-full h-8 pl-8 pr-2.5 rounded-md bg-card border border-input text-[12.5px] text-foreground placeholder:text-muted-foreground"
             />
           </div>
           <select
             value={groupFilter}
             onChange={(e) => setGroupFilter(e.target.value)}
-            className="h-8 px-2.5 rounded-md bg-[#121621] border border-[#252D3F] text-[12.5px] text-[#D4DCEB]"
+            className="h-8 px-2.5 rounded-md bg-card border border-input text-[12.5px] text-foreground"
           >
             <option value="ALL">All Groups ({accounts.length})</option>
             {groups.map((g) => (
@@ -312,10 +312,10 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             type="button"
             onClick={onRefreshStatus}
             disabled={refreshing || accounts.length === 0}
-            className="h-8 px-2.5 rounded-md bg-[#141925] hover:bg-[#1B2233] border border-[#252D3F] text-[12px] font-medium text-[#CBD5E1] flex items-center gap-1.5 transition-colors disabled:opacity-45"
+            className="h-8 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-[12px] font-medium text-foreground flex items-center gap-1.5 transition-colors disabled:opacity-45"
             title="Validate cookies and fetch live Roblox presence"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-cyan-400" : ""}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
             Refresh
           </button>
 
@@ -325,26 +325,26 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               setBulkResult(null);
               setBulkModalOpen(true);
             }}
-            className="h-8 px-2.5 rounded-md bg-[#141925] hover:bg-[#1B2233] border border-[#252D3F] text-[12px] font-medium text-[#CBD5E1] flex items-center gap-1.5 transition-colors"
+            className="h-8 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-[12px] font-medium text-foreground flex items-center gap-1.5 transition-colors"
             title="Import multiple accounts from a .txt file or pasted list"
           >
-            <FileUp className="w-3.5 h-3.5 text-cyan-400" />
+            <FileUp className="w-3.5 h-3.5" />
             Bulk Import
           </button>
 
           <button
             type="button"
             onClick={() => setCookieModalOpen(true)}
-            className="h-8 px-2.5 rounded-md bg-[#141925] hover:bg-[#1B2233] border border-[#2A354D] text-[12px] font-medium text-[#E6EAF2] flex items-center gap-1.5 transition-colors"
+            className="h-8 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-[12px] font-medium text-foreground flex items-center gap-1.5 transition-colors"
           >
-            <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
+            <KeyRound className="w-3.5 h-3.5" />
             Add Cookie
           </button>
 
           <button
             type="button"
             onClick={() => onOpenBrowserLogin(groupFilter === "ALL" ? "Default" : groupFilter)}
-            className="h-8 px-3 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[#071018] text-[12px] font-semibold flex items-center gap-1.5 transition-colors"
+            className="h-8 px-3 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12px] font-medium flex items-center gap-1.5 transition-opacity"
           >
             <Globe className="w-3.5 h-3.5" />
             {loginWindowOpen ? "Login Open..." : "Browser Login"}
@@ -356,15 +356,15 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto">
         {accounts.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center px-6 text-center">
-            <div className="w-12 h-12 rounded-xl bg-[#131824] border border-[#252D3F] flex items-center justify-center mb-4">
-              <Globe className="w-5 h-5 text-cyan-400" />
+            <div className="w-11 h-11 rounded-lg bg-card border border-border flex items-center justify-center mb-4">
+              <Globe className="w-5 h-5 text-foreground" />
             </div>
-            <h2 className="text-[15px] font-semibold text-[#F1F5F9]">
+            <h2 className="text-[15px] font-semibold text-foreground tracking-[-0.02em]">
               No Roblox accounts added yet
             </h2>
-            <p className="mt-1.5 max-w-md text-[13px] text-[#8A96AE] leading-relaxed">
+            <p className="mt-1.5 max-w-md text-[13px] text-muted-foreground leading-relaxed">
               Sign in with the isolated built-in browser, paste a{" "}
-              <code className="text-cyan-300 font-mono text-[12px]">.ROBLOSECURITY</code>{" "}
+              <code className="text-foreground font-mono text-[12px]">.ROBLOSECURITY</code>{" "}
               cookie, or bulk import a <code className="font-mono text-[12px]">.txt</code> list.
               All sessions are encrypted locally with Windows DPAPI.
             </p>
@@ -372,7 +372,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenBrowserLogin("Default")}
-                className="h-9 px-4 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[#071018] text-[13px] font-semibold flex items-center gap-2"
+                className="h-9 px-4 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[13px] font-medium flex items-center gap-2 transition-opacity"
               >
                 <Globe className="w-4 h-4" />
                 Sign in with Browser
@@ -380,26 +380,26 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setBulkModalOpen(true)}
-                className="h-9 px-4 rounded-md bg-[#141925] hover:bg-[#1C2436] border border-[#2A344B] text-[#E6EAF2] text-[13px] font-medium flex items-center gap-2"
+                className="h-9 px-4 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[13px] font-medium flex items-center gap-2 transition-colors"
               >
-                <FileUp className="w-4 h-4 text-cyan-400" />
+                <FileUp className="w-4 h-4" />
                 Bulk Import (.txt)
               </button>
             </div>
           </div>
         ) : (
           <table className="w-full border-collapse text-left">
-            <thead className="sticky top-0 z-10 bg-[#0F131C] border-b border-[#1E2433] text-[11.5px] font-medium text-[#7F8BA3]">
+            <thead className="sticky top-0 z-10 bg-surface-subtle border-b border-border text-[11.5px] font-medium text-muted-foreground">
               <tr>
                 <th className="py-2.5 pl-4 pr-2 w-10">
                   <button
                     type="button"
                     onClick={handleToggleAllFiltered}
-                    className="text-[#8894AC] hover:text-cyan-400 flex items-center"
+                    className="text-muted-foreground hover:text-foreground flex items-center"
                     title={allFilteredSelected ? "Deselect all" : "Select all"}
                   >
                     {allFilteredSelected ? (
-                      <CheckSquare className="w-4 h-4 text-cyan-400" />
+                      <CheckSquare className="w-4 h-4 text-foreground" />
                     ) : (
                       <Square className="w-4 h-4" />
                     )}
@@ -412,7 +412,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 <th className="py-2.5 pl-2 pr-4 w-36 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#171C28] text-[13px]">
+            <tbody className="divide-y divide-border text-[13px]">
               {filtered.map((acc) => {
                 const checked = selectedIds.has(acc.id);
                 const status = presenceLabel(acc);
@@ -422,15 +422,15 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     onClick={() => onToggleSelect(acc.id)}
                     className={`group cursor-pointer transition-colors ${
                       checked
-                        ? "bg-cyan-500/[0.08] hover:bg-cyan-500/[0.11]"
-                        : "hover:bg-[#121723]"
+                        ? "bg-secondary/75 hover:bg-secondary"
+                        : "hover:bg-muted/40"
                     }`}
                   >
                     <td className="py-2.5 pl-4 pr-2">
                       {checked ? (
-                        <CheckSquare className="w-4 h-4 text-cyan-400" />
+                        <CheckSquare className="w-4 h-4 text-foreground" />
                       ) : (
-                        <Square className="w-4 h-4 text-[#4B566B] group-hover:text-[#7E8BA3]" />
+                        <Square className="w-4 h-4 text-muted-foreground/60 group-hover:text-foreground" />
                       )}
                     </td>
                     <td className="py-2.5 px-2">
@@ -439,22 +439,20 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           <img
                             src={acc.avatarUrl}
                             alt={acc.username}
-                            className="w-8 h-8 rounded-md bg-[#182030] border border-[#252F44] object-cover shrink-0"
+                            className="w-8 h-8 rounded-md bg-muted border border-border object-cover shrink-0"
                           />
                         ) : (
-                          <div className="w-8 h-8 rounded-md bg-[#182030] border border-[#252F44] flex items-center justify-center text-[12px] font-semibold text-cyan-300 shrink-0">
+                          <div className="w-8 h-8 rounded-md bg-secondary border border-border flex items-center justify-center text-[11.5px] font-semibold text-foreground shrink-0">
                             {acc.username.slice(0, 2).toUpperCase()}
                           </div>
                         )}
                         <div className="min-w-0">
-                          <div className="font-medium text-[#F1F5F9] truncate leading-tight">
+                          <div className="font-medium text-foreground truncate leading-tight">
                             {acc.displayName}
                           </div>
-                          <div className="text-[11.5px] text-[#7D89A0] truncate leading-tight">
+                          <div className="text-[11.5px] text-muted-foreground truncate leading-tight">
                             @{acc.username} ·{" "}
-                            <span className="font-mono tabular-nums text-[#647088]">
-                              {acc.userId}
-                            </span>
+                            <span className="font-mono tabular-nums">{acc.userId}</span>
                           </div>
                         </div>
                       </div>
@@ -468,12 +466,12 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                       </div>
                     </td>
                     <td className="py-2.5 px-2">
-                      <span className="inline-flex px-2 py-0.5 rounded bg-[#161D2C] border border-[#252E42] text-[11.5px] text-[#B8C3D9]">
+                      <span className="inline-flex px-2 py-0.5 rounded-md bg-muted border border-border text-[11.5px] text-foreground">
                         {acc.group}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2 text-[12.5px] text-[#8B97AE] max-w-[200px] truncate">
-                      {acc.notes || <span className="text-[#4B5569]">—</span>}
+                    <td className="py-2.5 px-2 text-[12.5px] text-muted-foreground max-w-[200px] truncate">
+                      {acc.notes || <span className="opacity-45">—</span>}
                     </td>
                     <td
                       className="py-2.5 pl-2 pr-4 text-right"
@@ -484,7 +482,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           type="button"
                           disabled={launching}
                           onClick={() => onLaunchSelected([acc.id])}
-                          className="h-7 px-2.5 rounded bg-[#152430] hover:bg-cyan-500 hover:text-[#071018] text-cyan-300 border border-cyan-500/30 text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-45"
+                          className="h-7 px-2.5 rounded-md bg-secondary hover:bg-primary hover:text-primary-foreground text-secondary-foreground border border-border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-45"
                           title={`Launch ${acc.username} directly`}
                         >
                           <Play className="w-3 h-3 fill-current" />
@@ -497,7 +495,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                             setEditGroup(acc.group);
                             setEditNotes(acc.notes);
                           }}
-                          className="h-7 w-7 rounded hover:bg-[#1E2638] text-[#8692AA] hover:text-[#E6EAF2] inline-flex items-center justify-center"
+                          className="h-7 w-7 rounded-md hover:bg-secondary text-muted-foreground hover:text-foreground inline-flex items-center justify-center"
                           title="Edit group & notes"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -505,7 +503,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onRemoveAccount(acc.id)}
-                          className="h-7 w-7 rounded hover:bg-rose-500/15 text-[#8692AA] hover:text-rose-400 inline-flex items-center justify-center"
+                          className="h-7 w-7 rounded-md hover:bg-destructive/15 text-muted-foreground hover:text-destructive inline-flex items-center justify-center"
                           title="Remove account"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -521,31 +519,29 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       </div>
 
       {/* Docked Launch Bar */}
-      <section className="shrink-0 border-t border-[#1E2433] bg-[#0D1017] p-4 space-y-3">
+      <section className="shrink-0 border-t border-border bg-sidebar p-4 space-y-3">
         {/* Live Launch Progress Strip */}
         {launchProgress && (
           <div
             className={`flex items-center justify-between gap-3 px-3 py-2 rounded-md border text-[12px] ${
               launchProgress.status === "error"
-                ? "bg-rose-950/35 border-rose-500/35 text-rose-200"
-                : launchProgress.status === "launched"
-                ? "bg-emerald-950/30 border-emerald-500/30 text-emerald-200"
-                : "bg-cyan-950/35 border-cyan-500/35 text-cyan-100"
+                ? "bg-destructive/10 border-destructive/40 text-destructive"
+                : "bg-card border-border text-foreground"
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
               {launchProgress.status === "launching" && (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400 shrink-0" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               )}
               {launchProgress.status === "launched" && (
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               )}
               {launchProgress.status === "error" && (
-                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <AlertTriangle className="w-3.5 h-3.5 text-destructive shrink-0" />
               )}
               <span className="truncate">{launchProgress.message}</span>
             </div>
-            <span className="font-mono tabular-nums text-[11.5px] shrink-0 opacity-85">
+            <span className="font-mono tabular-nums text-[11.5px] shrink-0 text-muted-foreground">
               {launchProgress.index} / {launchProgress.total}
             </span>
           </div>
@@ -560,41 +556,41 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   <img
                     src={placeInfo.iconUrl}
                     alt={placeInfo.name}
-                    className="w-7 h-7 rounded bg-[#182030] border border-[#252D3F] object-cover shrink-0"
+                    className="w-7 h-7 rounded-md bg-card border border-border object-cover shrink-0"
                   />
                 )}
                 <div className="min-w-0">
-                  <div className="text-[12.5px] font-semibold text-[#F1F5F9] truncate">
+                  <div className="text-[12.5px] font-semibold text-foreground truncate">
                     {placeInfo.name}
                   </div>
-                  <div className="text-[11px] text-[#8390A8]">
+                  <div className="text-[11px] text-muted-foreground">
                     by {placeInfo.creatorName} ·{" "}
-                    <span className="font-mono tabular-nums text-emerald-400">
+                    <span className="font-mono tabular-nums text-emerald-500">
                       {placeInfo.playing.toLocaleString()} playing
                     </span>
                   </div>
                 </div>
               </>
             ) : (
-              <span className="text-[12px] text-[#7D89A0]">
+              <span className="text-[12px] text-muted-foreground">
                 Supports Place ID, Game URL, Server Job ID, or{" "}
-                <code className="font-mono text-[11px] text-cyan-300/90">roblox.com/share?code=...</code>
+                <code className="font-mono text-[11px] text-foreground">roblox.com/share?code=...</code>
               </span>
             )}
           </div>
 
           <div className="flex items-center gap-2.5">
             <label
-              className="flex items-center gap-1.5 text-[11.5px] text-[#CBD5E1] cursor-pointer select-none px-2 py-1 rounded bg-[#121621] border border-[#252D3F]"
+              className="flex items-center gap-1.5 text-[11.5px] text-foreground cursor-pointer select-none px-2.5 py-1 rounded-md bg-card border border-border"
               title="Automatically relaunch any client launched in this batch if it disconnects or closes unexpectedly"
             >
               <input
                 type="checkbox"
                 checked={autoRejoinLaunch}
                 onChange={(e) => onAutoRejoinLaunchChange(e.target.checked)}
-                className="w-3.5 h-3.5 accent-cyan-400"
+                className="w-3.5 h-3.5 accent-foreground"
               />
-              <RotateCcw className="w-3 h-3 text-cyan-400" />
+              <RotateCcw className="w-3 h-3 text-muted-foreground" />
               Auto-Rejoin
             </label>
 
@@ -606,7 +602,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   if (p) onApplyPreset(p);
                   e.target.value = "";
                 }}
-                className="h-7 px-2 rounded bg-[#121621] border border-[#252D3F] text-[11.5px] text-[#CBD5E1]"
+                className="h-7 px-2 rounded-md bg-card border border-input text-[11.5px] text-foreground"
               >
                 <option value="" disabled>
                   Load Preset ({presets.length})
@@ -626,7 +622,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   value={presetName}
                   onChange={(e) => setPresetName(e.target.value)}
                   placeholder={placeInfo?.name || "Preset name"}
-                  className="h-7 w-36 px-2 rounded bg-[#121621] border border-cyan-500/50 text-[11.5px] text-[#E6EAF2]"
+                  className="h-7 w-36 px-2 rounded-md bg-card border border-ring text-[11.5px] text-foreground"
                   onKeyDown={(e) => {
                     if (e.key === "Enter") handleConfirmPreset();
                     if (e.key === "Escape") setSavingPresetMode(false);
@@ -636,14 +632,14 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleConfirmPreset}
-                  className="h-7 px-2 rounded bg-cyan-500 text-[#071018] text-[11.5px] font-semibold"
+                  className="h-7 px-2.5 rounded-md bg-primary text-primary-foreground text-[11.5px] font-medium"
                 >
                   Save
                 </button>
                 <button
                   type="button"
                   onClick={() => setSavingPresetMode(false)}
-                  className="h-7 w-7 rounded bg-[#182030] text-[#94A0B8] flex items-center justify-center"
+                  className="h-7 w-7 rounded-md bg-secondary text-secondary-foreground flex items-center justify-center"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -656,9 +652,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   setPresetName(placeInfo?.name || "");
                   setSavingPresetMode(true);
                 }}
-                className="h-7 px-2.5 rounded bg-[#141925] hover:bg-[#1B2233] border border-[#252D3F] text-[11.5px] text-[#B8C3D9] flex items-center gap-1 disabled:opacity-40"
+                className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-[11.5px] text-foreground flex items-center gap-1 disabled:opacity-40"
               >
-                <BookmarkPlus className="w-3.5 h-3.5 text-cyan-400" />
+                <BookmarkPlus className="w-3.5 h-3.5" />
                 Save Preset
               </button>
             )}
@@ -668,7 +664,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         {/* Inputs + Launch Action */}
         <div className="grid grid-cols-12 gap-2.5 items-end">
           <div className="col-span-3">
-            <label className="block text-[11px] font-medium text-[#8894AC] mb-1">
+            <label className="block text-[11px] font-medium text-muted-foreground mb-1">
               Place ID or Game URL
             </label>
             <div className="flex">
@@ -678,17 +674,17 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 onChange={(e) => onPlaceIdChange(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && onLookupPlace()}
                 placeholder="e.g. 2753915549"
-                className="w-full h-9 px-2.5 rounded-l-md bg-[#121621] border border-[#252D3F] font-mono text-[12.5px] text-[#F1F5F9] placeholder:text-[#5B677E]"
+                className="w-full h-9 px-2.5 rounded-l-md bg-card border border-input font-mono text-[12.5px] text-foreground placeholder:text-muted-foreground"
               />
               <button
                 type="button"
                 onClick={onLookupPlace}
                 disabled={loadingPlaceInfo || !placeId.trim()}
-                className="h-9 px-2.5 rounded-r-md bg-[#182030] hover:bg-[#212C42] border border-l-0 border-[#252D3F] text-[#CBD5E1] disabled:opacity-45"
+                className="h-9 px-2.5 rounded-r-md bg-secondary hover:bg-accent border border-l-0 border-input text-secondary-foreground disabled:opacity-45"
                 title="Fetch game title & icon"
               >
                 {loadingPlaceInfo ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Search className="w-3.5 h-3.5" />
                 )}
@@ -697,7 +693,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           </div>
 
           <div className="col-span-3">
-            <label className="flex items-center gap-1 text-[11px] font-medium text-[#8894AC] mb-1">
+            <label className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground mb-1">
               <Hash className="w-3 h-3" /> Server Job ID (Optional)
             </label>
             <input
@@ -705,12 +701,12 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               value={jobId}
               onChange={(e) => onJobIdChange(e.target.value)}
               placeholder="xxxxxxxx-xxxx-xxxx-..."
-              className="w-full h-9 px-2.5 rounded-md bg-[#121621] border border-[#252D3F] font-mono text-[12px] text-[#F1F5F9] placeholder:text-[#5B677E]"
+              className="w-full h-9 px-2.5 rounded-md bg-card border border-input font-mono text-[12px] text-foreground placeholder:text-muted-foreground"
             />
           </div>
 
           <div className="col-span-3">
-            <label className="flex items-center gap-1 text-[11px] font-medium text-[#8894AC] mb-1">
+            <label className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground mb-1">
               <Link2 className="w-3 h-3" /> Private Server / Share Link
             </label>
             <div className="flex">
@@ -718,8 +714,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 type="text"
                 value={privateServerLink}
                 onChange={(e) => onPrivateServerLinkChange(e.target.value)}
-                placeholder="roblox.com/share?code=... or privateServerLinkCode"
-                className={`w-full h-9 px-2.5 bg-[#121621] border border-[#252D3F] text-[12px] text-[#F1F5F9] placeholder:text-[#5B677E] ${
+                placeholder="roblox.com/share?code=... or linkCode"
+                className={`w-full h-9 px-2.5 bg-card border border-input text-[12px] text-foreground placeholder:text-muted-foreground ${
                   isShareUrl ? "rounded-l-md" : "rounded-md"
                 }`}
               />
@@ -734,7 +730,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                         : placeId
                     )
                   }
-                  className="h-9 px-2.5 rounded-r-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-l-0 border-cyan-500/40 text-cyan-200 text-[11px] font-medium flex items-center gap-1 shrink-0"
+                  className="h-9 px-2.5 rounded-r-md bg-primary hover:opacity-90 text-primary-foreground text-[11px] font-medium flex items-center gap-1 shrink-0"
                   title="Resolve Roblox share link into Place ID & Link Code"
                 >
                   {resolvingShareLink ? (
@@ -749,7 +745,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           </div>
 
           <div className="col-span-1">
-            <label className="flex items-center gap-1 text-[11px] font-medium text-[#8894AC] mb-1">
+            <label className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground mb-1">
               <Clock className="w-3 h-3" /> Delay
             </label>
             <input
@@ -760,7 +756,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               value={launchDelayMs}
               onChange={(e) => onLaunchDelayChange(Math.max(0, Number(e.target.value) || 0))}
               title="Milliseconds to wait between launching each account"
-              className="w-full h-9 px-2 rounded-md bg-[#121621] border border-[#252D3F] font-mono tabular-nums text-[12px] text-[#F1F5F9]"
+              className="w-full h-9 px-2 rounded-md bg-card border border-input font-mono tabular-nums text-[12px] text-foreground"
             />
           </div>
 
@@ -769,7 +765,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               type="button"
               disabled={launching || selectedIds.size === 0}
               onClick={() => onLaunchSelected()}
-              className="w-full h-9 px-3 rounded-md bg-cyan-500 hover:bg-cyan-400 disabled:bg-[#1E2636] disabled:text-[#66738A] text-[#071018] text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+              className="w-full h-9 px-3 rounded-md bg-primary hover:opacity-90 disabled:bg-muted disabled:text-muted-foreground text-primary-foreground text-[13px] font-medium flex items-center justify-center gap-1.5 transition-opacity"
             >
               {launching ? (
                 <>
@@ -790,22 +786,22 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       {/* Add Account via Cookie Modal */}
       {cookieModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-xl bg-[#10141E] border border-[#283248] shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-[#1E2433] flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
+          <div className="w-full max-w-lg rounded-xl bg-card border border-border shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold text-foreground tracking-[-0.02em]">
                 Add Account via .ROBLOSECURITY Cookie
               </h2>
               <button
                 type="button"
                 onClick={() => setCookieModalOpen(false)}
-                className="text-[#7D89A0] hover:text-[#E6EAF2]"
+                className="text-muted-foreground hover:text-foreground"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSubmitCookie} className="p-5 space-y-3.5">
               <div>
-                <label className="block text-[12px] font-medium text-[#A6B2C7] mb-1">
+                <label className="block text-[12px] font-medium text-muted-foreground mb-1">
                   .ROBLOSECURITY Cookie
                 </label>
                 <textarea
@@ -813,16 +809,16 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   value={cookieInput}
                   onChange={(e) => setCookieInput(e.target.value)}
                   placeholder="_|WARNING:-DO-NOT-SHARE-THIS..."
-                  className="w-full p-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] font-mono text-[12px] text-[#E6EAF2] placeholder:text-[#525E75] resize-none"
+                  className="w-full p-2.5 rounded-md bg-background border border-input font-mono text-[12px] text-foreground placeholder:text-muted-foreground resize-none"
                   required
                 />
-                <p className="mt-1 text-[11.5px] text-[#7D89A0]">
+                <p className="mt-1 text-[11.5px] text-muted-foreground">
                   Encrypted immediately using Windows DPAPI (bound to your local Windows account).
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[12px] font-medium text-[#A6B2C7] mb-1">
+                  <label className="block text-[12px] font-medium text-muted-foreground mb-1">
                     Group
                   </label>
                   <input
@@ -830,11 +826,11 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     value={cookieGroup}
                     onChange={(e) => setCookieGroup(e.target.value)}
                     placeholder="Default"
-                    className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#E6EAF2]"
+                    className="w-full h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                   />
                 </div>
                 <div>
-                  <label className="block text-[12px] font-medium text-[#A6B2C7] mb-1">
+                  <label className="block text-[12px] font-medium text-muted-foreground mb-1">
                     Notes (Optional)
                   </label>
                   <input
@@ -842,7 +838,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     value={cookieNotes}
                     onChange={(e) => setCookieNotes(e.target.value)}
                     placeholder="e.g. Main / Farming Alt #1"
-                    className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#E6EAF2]"
+                    className="w-full h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                   />
                 </div>
               </div>
@@ -850,14 +846,14 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setCookieModalOpen(false)}
-                  className="h-8 px-3.5 rounded-md bg-[#182030] hover:bg-[#222C42] text-[12.5px] text-[#CBD5E1]"
+                  className="h-8 px-3.5 rounded-md bg-secondary hover:bg-accent text-[12.5px] text-secondary-foreground"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={addingCookie || !cookieInput.trim()}
-                  className="h-8 px-4 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[#071018] text-[12.5px] font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                  className="h-8 px-4 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12.5px] font-medium flex items-center gap-1.5 disabled:opacity-45"
                 >
                   {addingCookie && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Verify & Save
@@ -871,25 +867,27 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       {/* Bulk Import Modal */}
       {bulkModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-xl rounded-xl bg-[#10141E] border border-[#283248] shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-[#1E2433] flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
+          <div className="w-full max-w-xl rounded-xl bg-card border border-border shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold text-foreground tracking-[-0.02em]">
                 Bulk Import Accounts (.ROBLOSECURITY List)
               </h2>
               <button
                 type="button"
                 disabled={bulkRunning}
                 onClick={() => setBulkModalOpen(false)}
-                className="text-[#7D89A0] hover:text-[#E6EAF2] disabled:opacity-40"
+                className="text-muted-foreground hover:text-foreground disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSubmitBulk} className="p-5 space-y-3.5">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[12px] text-[#8E9BB3]">
-                  Paste one cookie per line (supports <code className="font-mono text-cyan-300">_|WARNING:...</code>,{" "}
-                  <code className="font-mono">user:cookie</code>, or <code className="font-mono">user:pass:cookie</code>).
+                <p className="text-[12px] text-muted-foreground">
+                  Paste one cookie per line (supports{" "}
+                  <code className="font-mono text-foreground">_|WARNING:...</code>,{" "}
+                  <code className="font-mono">user:cookie</code>, or{" "}
+                  <code className="font-mono">user:pass:cookie</code>).
                 </p>
                 <input
                   ref={bulkFileRef}
@@ -901,9 +899,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => bulkFileRef.current?.click()}
-                  className="h-7 px-2.5 rounded bg-[#182030] hover:bg-[#222C42] border border-[#2A354D] text-[11.5px] text-[#E6EAF2] flex items-center gap-1 shrink-0"
+                  className="h-7 px-2.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] text-secondary-foreground flex items-center gap-1 shrink-0"
                 >
-                  <FileUp className="w-3.5 h-3.5 text-cyan-400" />
+                  <FileUp className="w-3.5 h-3.5" />
                   Load .txt
                 </button>
               </div>
@@ -913,42 +911,46 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 value={bulkText}
                 onChange={(e) => setBulkText(e.target.value)}
                 placeholder={"_|WARNING:-DO-NOT-SHARE-THIS...\n_|WARNING:-DO-NOT-SHARE-THIS..."}
-                className="w-full p-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] font-mono text-[11.5px] text-[#E6EAF2] placeholder:text-[#525E75] resize-none"
+                className="w-full p-2.5 rounded-md bg-background border border-input font-mono text-[11.5px] text-foreground placeholder:text-muted-foreground resize-none"
                 disabled={bulkRunning}
               />
 
               <div className="flex items-center gap-3">
-                <label className="text-[12px] text-[#A6B2C7] shrink-0">Assign Group:</label>
+                <label className="text-[12px] text-muted-foreground shrink-0">
+                  Assign Group:
+                </label>
                 <input
                   type="text"
                   value={bulkGroup}
                   onChange={(e) => setBulkGroup(e.target.value)}
-                  className="h-8 w-44 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#E6EAF2]"
+                  className="h-8 w-44 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                   disabled={bulkRunning}
                 />
               </div>
 
               {bulkRunning && bulkProgress && (
-                <div className="px-3 py-2 rounded-md bg-cyan-950/35 border border-cyan-500/35 text-[12px] text-cyan-100 flex items-center justify-between">
+                <div className="px-3 py-2 rounded-md bg-secondary border border-border text-[12px] text-foreground flex items-center justify-between">
                   <span className="flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     Validating account {bulkProgress.index} of {bulkProgress.total}...
                   </span>
-                  <span className="font-mono tabular-nums text-[11.5px]">
-                    +{bulkProgress.added} added · {bulkProgress.updated} updated · {bulkProgress.failed} failed
+                  <span className="font-mono tabular-nums text-[11.5px] text-muted-foreground">
+                    +{bulkProgress.added} added · {bulkProgress.updated} updated ·{" "}
+                    {bulkProgress.failed} failed
                   </span>
                 </div>
               )}
 
               {bulkResult && !bulkRunning && (
-                <div className="p-3 rounded-md bg-[#0D1420] border border-[#253147] text-[12px] space-y-1.5">
-                  <div className="font-medium text-[#F1F5F9]">
-                    Import complete: <span className="text-emerald-400">{bulkResult.added} added</span>,{" "}
-                    <span className="text-cyan-300">{bulkResult.updated} updated</span>,{" "}
-                    <span className="text-rose-400">{bulkResult.failed} failed</span>
+                <div className="p-3 rounded-md bg-background border border-border text-[12px] space-y-1.5">
+                  <div className="font-medium text-foreground">
+                    Import complete:{" "}
+                    <span className="text-emerald-500">{bulkResult.added} added</span>,{" "}
+                    <span>{bulkResult.updated} updated</span>,{" "}
+                    <span className="text-destructive">{bulkResult.failed} failed</span>
                   </div>
                   {bulkResult.errors.length > 0 && (
-                    <div className="max-h-24 overflow-y-auto font-mono text-[11px] text-rose-300/90 space-y-0.5">
+                    <div className="max-h-24 overflow-y-auto font-mono text-[11px] text-destructive space-y-0.5">
                       {bulkResult.errors.slice(0, 10).map((err, i) => (
                         <div key={i}>{err}</div>
                       ))}
@@ -962,14 +964,14 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   type="button"
                   disabled={bulkRunning}
                   onClick={() => setBulkModalOpen(false)}
-                  className="h-8 px-3.5 rounded-md bg-[#182030] hover:bg-[#222C42] text-[12.5px] text-[#CBD5E1] disabled:opacity-45"
+                  className="h-8 px-3.5 rounded-md bg-secondary hover:bg-accent text-[12.5px] text-secondary-foreground disabled:opacity-45"
                 >
                   Close
                 </button>
                 <button
                   type="submit"
                   disabled={bulkRunning || !bulkText.trim()}
-                  className="h-8 px-4 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[#071018] text-[12.5px] font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                  className="h-8 px-4 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12.5px] font-medium flex items-center gap-1.5 disabled:opacity-45"
                 >
                   {bulkRunning && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Validate & Import
@@ -983,33 +985,33 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       {/* Edit Account Metadata Modal */}
       {editingAcc && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-xl bg-[#10141E] border border-[#283248] shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-[#1E2433] flex items-center justify-between">
-              <h2 className="text-[14px] font-semibold text-[#F8FAFC]">
+          <div className="w-full max-w-md rounded-xl bg-card border border-border shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
+              <h2 className="text-[14px] font-semibold text-foreground tracking-[-0.02em]">
                 Edit @{editingAcc.username}
               </h2>
               <button
                 type="button"
                 onClick={() => setEditingAcc(null)}
-                className="text-[#7D89A0] hover:text-[#E6EAF2]"
+                className="text-muted-foreground hover:text-foreground"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleSaveEdit} className="p-5 space-y-3.5">
               <div>
-                <label className="block text-[12px] font-medium text-[#A6B2C7] mb-1">
+                <label className="block text-[12px] font-medium text-muted-foreground mb-1">
                   Group
                 </label>
                 <input
                   type="text"
                   value={editGroup}
                   onChange={(e) => setEditGroup(e.target.value)}
-                  className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#E6EAF2]"
+                  className="w-full h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-medium text-[#A6B2C7] mb-1">
+                <label className="block text-[12px] font-medium text-muted-foreground mb-1">
                   Notes
                 </label>
                 <input
@@ -1017,20 +1019,20 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
                   placeholder="Optional note for this account"
-                  className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#E6EAF2]"
+                  className="w-full h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                 />
               </div>
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setEditingAcc(null)}
-                  className="h-8 px-3.5 rounded-md bg-[#182030] hover:bg-[#222C42] text-[12.5px] text-[#CBD5E1]"
+                  className="h-8 px-3.5 rounded-md bg-secondary hover:bg-accent text-[12.5px] text-secondary-foreground"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="h-8 px-4 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[#071018] text-[12.5px] font-semibold"
+                  className="h-8 px-4 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12.5px] font-medium"
                 >
                   Save Changes
                 </button>

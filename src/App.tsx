@@ -59,6 +59,23 @@ const DEFAULT_DISCORD_RPC: DiscordRpcConfig = {
 };
 
 export const App: React.FC = () => {
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    const saved = localStorage.getItem("xernity-theme");
+    return saved === "light" ? "light" : "dark";
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "dark") {
+      root.classList.add("dark");
+      root.classList.remove("light");
+    } else {
+      root.classList.remove("dark");
+      root.classList.add("light");
+    }
+    localStorage.setItem("xernity-theme", theme);
+  }, [theme]);
+
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: true });
   const [bootLoaded, setBootLoaded] = useState(false);
 
@@ -629,7 +646,7 @@ export const App: React.FC = () => {
   const rejoinCount = instances.filter((i) => i.autoRejoin).length;
 
   return (
-    <div className="h-screen w-screen flex bg-[#0B0D12] text-[#E6EAF2] overflow-hidden">
+    <div className="h-screen w-screen flex bg-background text-foreground overflow-hidden">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -645,9 +662,11 @@ export const App: React.FC = () => {
         appLockEnabled={appLock.enabled}
         onLockNow={handleLockNow}
         discordStatus={discordStatus}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
       />
 
-      <main className="flex-1 min-w-0 h-full flex flex-col bg-[#0B0D12]">
+      <main className="flex-1 min-w-0 h-full flex flex-col bg-background">
         {activeTab === "accounts" && (
           <AccountsView
             accounts={accounts}
@@ -801,27 +820,25 @@ export const App: React.FC = () => {
           <div
             key={t.id}
             className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border text-[12.5px] shadow-xl ${
-              t.tone === "success"
-                ? "bg-[#0E1E1A] border-emerald-500/40 text-emerald-100"
-                : t.tone === "error"
-                ? "bg-[#221116] border-rose-500/45 text-rose-100"
-                : "bg-[#121826] border-[#2C3750] text-[#E6EAF2]"
+              t.tone === "error"
+                ? "bg-card border-destructive/50 text-destructive"
+                : "bg-card border-border text-foreground"
             }`}
           >
             {t.tone === "success" && (
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
             )}
             {t.tone === "error" && (
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
             )}
             {t.tone === "info" && (
-              <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+              <Info className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
             )}
             <span className="flex-1 leading-snug">{t.message}</span>
             <button
               type="button"
               onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-              className="text-white/50 hover:text-white shrink-0"
+              className="text-muted-foreground hover:text-foreground shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>

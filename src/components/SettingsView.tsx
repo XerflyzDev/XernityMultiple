@@ -81,16 +81,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setRpcDraft(discordConfig);
   }, [discordConfig]);
 
-  const handleSaveDiscord = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingRpc(true);
-    try {
-      await onSaveDiscordRpc(rpcDraft);
-    } finally {
-      setSavingRpc(false);
-    }
-  };
-
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -100,6 +90,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setTimeout(() => setSavedNotice(false), 2200);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveDiscord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingRpc(true);
+    try {
+      await onSaveDiscordRpc(rpcDraft);
+    } finally {
+      setSavingRpc(false);
     }
   };
 
@@ -168,12 +168,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <header className="h-14 px-5 border-b border-[#1E2433] bg-[#0D1017] flex items-center justify-between shrink-0">
-        <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-[#F8FAFC]">
+      <header className="h-14 px-5 border-b border-border bg-background flex items-center justify-between shrink-0">
+        <h1 className="text-[15px] font-semibold tracking-[-0.025em] text-foreground">
           Settings
         </h1>
         {savedNotice && (
-          <span className="inline-flex items-center gap-1.5 text-[12px] text-emerald-400">
+          <span className="inline-flex items-center gap-1.5 text-[12px] text-emerald-500">
             <CheckCircle2 className="w-3.5 h-3.5" /> Settings saved
           </span>
         )}
@@ -184,19 +184,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {/* Core Engine & Automation Form */}
           <form onSubmit={handleSave} className="space-y-6">
             <section className="space-y-3">
-              <h2 className="text-[13.5px] font-semibold text-[#F1F5F9]">
+              <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em]">
                 Multi-Instance & Watchdog
               </h2>
 
-              <div className="rounded-lg border border-[#1E2433] bg-[#0F131C] divide-y divide-[#1A2030]">
+              <div className="rounded-lg border border-border bg-card divide-y divide-border">
                 <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    <div className="text-[13px] font-medium text-foreground">
                       Enable Multi-Roblox on startup
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-0.5">
-                      Holds <code className="font-mono text-cyan-300/90">ROBLOX_singletonEvent</code>{" "}
-                      and <code className="font-mono text-cyan-300/90">ROBLOX_singletonMutex</code>{" "}
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
+                      Holds <code className="font-mono text-foreground">ROBLOX_singletonEvent</code>{" "}
+                      and <code className="font-mono text-foreground">ROBLOX_singletonMutex</code>{" "}
                       so multiple Roblox Player windows can run simultaneously.
                     </div>
                   </div>
@@ -206,16 +206,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setDraft({ ...draft, multiRobloxEnabled: e.target.checked })
                     }
-                    className="w-4 h-4 accent-cyan-400 shrink-0"
+                    className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
 
                 <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    <div className="text-[13px] font-medium text-foreground">
                       Auto-close singleton handles before each launch
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-0.5">
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
                       Clears active singleton handles inside existing{" "}
                       <code className="font-mono">RobloxPlayerBeta.exe</code> processes before
                       launching the next account.
@@ -230,16 +230,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         autoCloseSingletonHandles: e.target.checked,
                       })
                     }
-                    className="w-4 h-4 accent-cyan-400 shrink-0"
+                    className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
 
                 <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    <div className="text-[13px] font-medium text-foreground">
                       Auto-tag Roblox window titles (@username — Roblox)
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-0.5">
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
                       Automatically detects the newly spawned client PID and renames its
                       title bar to match the launched account.
                     </div>
@@ -250,16 +250,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setDraft({ ...draft, autoTagWindowTitle: e.target.checked })
                     }
-                    className="w-4 h-4 accent-cyan-400 shrink-0"
+                    className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
 
                 <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    <div className="text-[13px] font-medium text-foreground">
                       Enable Auto-Rejoin Watchdog by default
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-0.5">
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
                       Monitors launched clients every 6 seconds and automatically relaunches
                       them into the same server if they crash or disconnect.
                     </div>
@@ -270,7 +270,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setDraft({ ...draft, autoRejoinEnabled: e.target.checked })
                     }
-                    className="w-4 h-4 accent-cyan-400 shrink-0"
+                    className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
               </div>
@@ -278,17 +278,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             {/* Launch, Desktop & Tray */}
             <section className="space-y-3">
-              <h2 className="text-[13.5px] font-semibold text-[#F1F5F9]">
+              <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em]">
                 Launch, Tray & Hotkeys
               </h2>
 
-              <div className="rounded-lg border border-[#1E2433] bg-[#0F131C] divide-y divide-[#1A2030]">
+              <div className="rounded-lg border border-border bg-card divide-y divide-border">
                 <div className="p-4 flex items-center justify-between gap-4">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    <div className="text-[13px] font-medium text-foreground">
                       Default Batch Launch Delay (ms)
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-0.5">
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
                       Staggers multi-account launches to avoid CPU spikes (Recommended: 3000–5000 ms).
                     </div>
                   </div>
@@ -304,17 +304,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         launchDelayMs: Math.max(0, Number(e.target.value) || 0),
                       })
                     }
-                    className="w-28 h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] font-mono tabular-nums text-[12.5px] text-[#F1F5F9]"
+                    className="w-28 h-9 px-2.5 rounded-md bg-background border border-input font-mono tabular-nums text-[12.5px] text-foreground"
                   />
                 </div>
 
                 {monitors.length > 0 && (
                   <div className="p-4 flex items-center justify-between gap-4">
                     <div>
-                      <div className="text-[13px] font-medium text-[#E6EAF2]">
+                      <div className="text-[13px] font-medium text-foreground">
                         Default Tiling Monitor
                       </div>
-                      <div className="text-[12px] text-[#8490A7] mt-0.5">
+                      <div className="text-[12px] text-muted-foreground mt-0.5">
                         Target display used by System Tray and global hotkeys when arranging windows.
                       </div>
                     </div>
@@ -326,7 +326,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           preferredMonitorIndex: Number(e.target.value),
                         })
                       }
-                      className="h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#F1F5F9]"
+                      className="h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                     >
                       {monitors.map((m) => (
                         <option key={m.index} value={m.index}>
@@ -339,10 +339,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    <div className="text-[13px] font-medium text-foreground">
                       Minimize to System Tray on Close
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-0.5">
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
                       Clicking the window close button hides XernityMultiple to the taskbar tray
                       so Multi-Roblox and Watchdog keep running in the background.
                     </div>
@@ -353,31 +353,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setDraft({ ...draft, minimizeToTray: e.target.checked })
                     }
-                    className="w-4 h-4 accent-cyan-400 shrink-0"
+                    className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
 
                 <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2] flex items-center gap-1.5">
-                      <Keyboard className="w-3.5 h-3.5 text-cyan-400" />
+                    <div className="text-[13px] font-medium text-foreground flex items-center gap-1.5">
+                      <Keyboard className="w-3.5 h-3.5" />
                       Global Windows Hotkeys
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-1 flex flex-wrap gap-2">
+                    <div className="text-[12px] text-muted-foreground mt-1 flex flex-wrap gap-2">
                       <span>
-                        <code className="px-1.5 py-0.5 rounded bg-[#182030] font-mono text-[11px] text-cyan-300">
+                        <code className="px-1.5 py-0.5 rounded bg-secondary border border-border font-mono text-[11px] text-foreground">
                           Ctrl+Shift+G
                         </code>{" "}
                         Auto Grid
                       </span>
                       <span>
-                        <code className="px-1.5 py-0.5 rounded bg-[#182030] font-mono text-[11px] text-cyan-300">
+                        <code className="px-1.5 py-0.5 rounded bg-secondary border border-border font-mono text-[11px] text-foreground">
                           Ctrl+Shift+M
                         </code>{" "}
                         Minimize All
                       </span>
                       <span>
-                        <code className="px-1.5 py-0.5 rounded bg-[#182030] font-mono text-[11px] text-cyan-300">
+                        <code className="px-1.5 py-0.5 rounded bg-secondary border border-border font-mono text-[11px] text-foreground">
                           Ctrl+Shift+U
                         </code>{" "}
                         Unlock Clients
@@ -390,16 +390,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setDraft({ ...draft, globalHotkeysEnabled: e.target.checked })
                     }
-                    className="w-4 h-4 accent-cyan-400 shrink-0"
+                    className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
 
                 <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
                   <div>
-                    <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    <div className="text-[13px] font-medium text-foreground">
                       Randomize Browser Tracker ID
                     </div>
-                    <div className="text-[12px] text-[#8490A7] mt-0.5">
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
                       Generates a fresh unique tracker ID per launched client session.
                     </div>
                   </div>
@@ -412,7 +412,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         randomizeBrowserTracker: e.target.checked,
                       })
                     }
-                    className="w-4 h-4 accent-cyan-400 shrink-0"
+                    className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
               </div>
@@ -422,7 +422,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="submit"
                 disabled={saving}
-                className="h-9 px-4 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[#071018] text-[13px] font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+                className="h-9 px-4 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[13px] font-medium inline-flex items-center gap-2 transition-opacity disabled:opacity-45"
               >
                 <Save className="w-4 h-4" />
                 {saving ? "Saving..." : "Save Settings"}
@@ -431,21 +431,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </form>
 
           {/* Discord Rich Presence */}
-          <section className="space-y-3 pt-2 border-t border-[#1E2433]">
+          <section className="space-y-3 pt-2 border-t border-border">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[13.5px] font-semibold text-[#F1F5F9] flex items-center gap-2">
-                <Radio className="w-4 h-4 text-[#818CF8]" />
+              <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em] flex items-center gap-2">
+                <Radio className="w-4 h-4" />
                 Discord Rich Presence (RPC)
               </h2>
               <span
-                className={`text-[11.5px] px-2 py-0.5 rounded border ${
+                className={`text-[11.5px] px-2 py-0.5 rounded-md border ${
                   discordStatus?.connected
-                    ? "bg-indigo-500/15 border-indigo-400/40 text-indigo-200"
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-500"
                     : discordStatus?.state === "error"
-                    ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                    ? "bg-destructive/10 border-destructive/40 text-destructive"
                     : discordStatus?.enabled
-                    ? "bg-amber-500/15 border-amber-500/35 text-amber-200"
-                    : "bg-[#141925] border-[#252D3F] text-[#8894AC]"
+                    ? "bg-amber-500/15 border-amber-500/35 text-amber-500"
+                    : "bg-secondary border-border text-muted-foreground"
                 }`}
               >
                 {discordStatus?.connected
@@ -462,14 +462,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <form
               onSubmit={handleSaveDiscord}
-              className="rounded-lg border border-[#1E2433] bg-[#0F131C] p-4 space-y-4"
+              className="rounded-lg border border-border bg-card p-4 space-y-4"
             >
               <label className="flex items-center justify-between gap-4 cursor-pointer">
                 <div>
-                  <div className="text-[13px] font-medium text-[#E6EAF2]">
+                  <div className="text-[13px] font-medium text-foreground">
                     Enable Discord Rich Presence
                   </div>
-                  <div className="text-[12px] text-[#8490A7] mt-0.5">
+                  <div className="text-[12px] text-muted-foreground mt-0.5">
                     Displays your live XernityMultiple session on your Discord profile (never
                     shares Roblox usernames, User IDs, or private server codes).
                   </div>
@@ -478,13 +478,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="checkbox"
                   checked={rpcDraft.enabled}
                   onChange={(e) => setRpcDraft({ ...rpcDraft, enabled: e.target.checked })}
-                  className="w-4 h-4 accent-indigo-400 shrink-0"
+                  className="w-4 h-4 accent-foreground shrink-0"
                 />
               </label>
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-[12px] font-medium text-[#A6B2C7]">
+                  <label className="text-[12px] font-medium text-muted-foreground">
                     Discord Application Client ID
                   </label>
                   <button
@@ -492,7 +492,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onClick={() =>
                       onOpenExternal("https://discord.com/developers/applications")
                     }
-                    className="text-[11.5px] text-indigo-300 hover:text-indigo-200 inline-flex items-center gap-1"
+                    className="text-[11.5px] text-foreground hover:underline underline-offset-4 inline-flex items-center gap-1"
                   >
                     Open Discord Developer Portal
                     <ExternalLink className="w-3 h-3" />
@@ -503,15 +503,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={rpcDraft.clientId}
                   onChange={(e) => setRpcDraft({ ...rpcDraft, clientId: e.target.value })}
                   placeholder="e.g. 1234567890123456789"
-                  className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] font-mono text-[12.5px] text-[#F1F5F9] placeholder:text-[#525E75]"
+                  className="w-full h-9 px-2.5 rounded-md bg-background border border-input font-mono text-[12.5px] text-foreground placeholder:text-muted-foreground"
                 />
-                <p className="mt-1 text-[11.5px] text-[#7D89A0]">
-                  Create an app named <strong>XernityMultiple</strong> in Discord Developer Portal
-                  and paste its numeric <strong>Application ID</strong> here.
+                <p className="mt-1 text-[11.5px] text-muted-foreground">
+                  Create an app named <strong className="text-foreground">XernityMultiple</strong> in
+                  Discord Developer Portal and paste its numeric{" "}
+                  <strong className="text-foreground">Application ID</strong> here.
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5 text-[12.5px] text-[#CBD5E1]">
+              <div className="grid grid-cols-2 gap-2.5 text-[12.5px] text-foreground">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -519,7 +520,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setRpcDraft({ ...rpcDraft, showInstanceCount: e.target.checked })
                     }
-                    className="w-3.5 h-3.5 accent-indigo-400"
+                    className="w-3.5 h-3.5 accent-foreground"
                   />
                   Show active Roblox client count
                 </label>
@@ -530,7 +531,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setRpcDraft({ ...rpcDraft, showGameName: e.target.checked })
                     }
-                    className="w-3.5 h-3.5 accent-indigo-400"
+                    className="w-3.5 h-3.5 accent-foreground"
                   />
                   Show current game name & icon
                 </label>
@@ -541,7 +542,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setRpcDraft({ ...rpcDraft, showElapsedTime: e.target.checked })
                     }
-                    className="w-3.5 h-3.5 accent-indigo-400"
+                    className="w-3.5 h-3.5 accent-foreground"
                   />
                   Show elapsed session timer
                 </label>
@@ -552,7 +553,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) =>
                       setRpcDraft({ ...rpcDraft, showGithubButton: e.target.checked })
                     }
-                    className="w-3.5 h-3.5 accent-indigo-400"
+                    className="w-3.5 h-3.5 accent-foreground"
                   />
                   Show GitHub button on profile
                 </label>
@@ -560,7 +561,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11.5px] text-[#A6B2C7] mb-1">
+                  <label className="block text-[11.5px] text-muted-foreground mb-1">
                     Custom Details (Optional)
                   </label>
                   <input
@@ -570,11 +571,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       setRpcDraft({ ...rpcDraft, customDetails: e.target.value })
                     }
                     placeholder="Auto (e.g. Playing Blox Fruits)"
-                    className="w-full h-8 px-2.5 rounded bg-[#0B0E15] border border-[#252D3F] text-[12px] text-[#F1F5F9] placeholder:text-[#525E75]"
+                    className="w-full h-8 px-2.5 rounded-md bg-background border border-input text-[12px] text-foreground placeholder:text-muted-foreground"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11.5px] text-[#A6B2C7] mb-1">
+                  <label className="block text-[11.5px] text-muted-foreground mb-1">
                     Custom State (Optional)
                   </label>
                   <input
@@ -584,31 +585,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       setRpcDraft({ ...rpcDraft, customState: e.target.value })
                     }
                     placeholder="Auto (e.g. 3 clients · Multi-Roblox ON)"
-                    className="w-full h-8 px-2.5 rounded bg-[#0B0E15] border border-[#252D3F] text-[12px] text-[#F1F5F9] placeholder:text-[#525E75]"
+                    className="w-full h-8 px-2.5 rounded-md bg-background border border-input text-[12px] text-foreground placeholder:text-muted-foreground"
                   />
                 </div>
               </div>
 
-              {/* Live Presence Preview */}
               {discordStatus && (
-                <div className="rounded-md bg-[#0B0E15] border border-[#232B3E] p-3 flex items-center justify-between gap-3">
+                <div className="rounded-md bg-background border border-border p-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[11px] font-medium text-[#7D89A0]">
+                    <div className="text-[11px] font-medium text-muted-foreground">
                       Live Discord Status · {discordStatus.message}
                     </div>
-                    <div className="mt-1 text-[12.5px] font-semibold text-[#F1F5F9] truncate">
+                    <div className="mt-1 text-[12.5px] font-semibold text-foreground truncate">
                       {discordStatus.detailsPreview || "Roblox Multi-Instance Manager"}
                     </div>
-                    <div className="text-[12px] text-[#9AA6BD] truncate">
+                    <div className="text-[12px] text-muted-foreground truncate">
                       {discordStatus.statePreview || "Multi-Roblox ON"}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={onReconnectDiscordRpc}
-                    className="h-8 px-2.5 rounded bg-[#161D2C] hover:bg-[#1F293F] border border-[#2A354D] text-[11.5px] text-[#D4DCEB] flex items-center gap-1.5 shrink-0"
+                    className="h-8 px-2.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] text-secondary-foreground flex items-center gap-1.5 shrink-0"
                   >
-                    <RefreshCw className="w-3.5 h-3.5 text-indigo-300" />
+                    <RefreshCw className="w-3.5 h-3.5" />
                     Reconnect
                   </button>
                 </div>
@@ -618,7 +618,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="submit"
                   disabled={savingRpc}
-                  className="h-8 px-3.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-[#070B14] text-[12.5px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                  className="h-8 px-3.5 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12.5px] font-medium inline-flex items-center gap-1.5 disabled:opacity-45"
                 >
                   <Save className="w-3.5 h-3.5" />
                   {savingRpc ? "Applying..." : "Save Discord RPC"}
@@ -628,21 +628,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Master Password App Lock */}
-          <section className="space-y-3 pt-2 border-t border-[#1E2433]">
+          <section className="space-y-3 pt-2 border-t border-border">
             <div className="flex items-center justify-between">
-              <h2 className="text-[13.5px] font-semibold text-[#F1F5F9] flex items-center gap-2">
+              <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em] flex items-center gap-2">
                 {appLock.enabled ? (
-                  <Lock className="w-4 h-4 text-emerald-400" />
+                  <Lock className="w-4 h-4 text-emerald-500" />
                 ) : (
-                  <Unlock className="w-4 h-4 text-[#8490A7]" />
+                  <Unlock className="w-4 h-4 text-muted-foreground" />
                 )}
                 App Lock (Master Password)
               </h2>
               <span
-                className={`text-[11.5px] px-2 py-0.5 rounded border ${
+                className={`text-[11.5px] px-2 py-0.5 rounded-md border ${
                   appLock.enabled
-                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                    : "bg-[#141925] border-[#252D3F] text-[#8894AC]"
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-500"
+                    : "bg-secondary border-border text-muted-foreground"
                 }`}
               >
                 {appLock.enabled ? "Enabled" : "Disabled"}
@@ -651,16 +651,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <form
               onSubmit={handleEnableOrUpdateLock}
-              className="rounded-lg border border-[#1E2433] bg-[#0F131C] p-4 space-y-3"
+              className="rounded-lg border border-border bg-card p-4 space-y-3"
             >
-              <p className="text-[12px] text-[#8894AC]">
+              <p className="text-[12px] text-muted-foreground">
                 Require a Master Password (PBKDF2-HMAC-SHA256) whenever XernityMultiple opens.
               </p>
 
               <div className="grid grid-cols-2 gap-3">
                 {appLock.enabled && (
                   <div>
-                    <label className="block text-[11.5px] text-[#A6B2C7] mb-1">
+                    <label className="block text-[11.5px] text-muted-foreground mb-1">
                       Current Password
                     </label>
                     <input
@@ -668,12 +668,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       value={curLockPwd}
                       onChange={(e) => setCurLockPwd(e.target.value)}
                       placeholder="Current master password"
-                      className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#F1F5F9]"
+                      className="w-full h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                     />
                   </div>
                 )}
                 <div>
-                  <label className="block text-[11.5px] text-[#A6B2C7] mb-1">
+                  <label className="block text-[11.5px] text-muted-foreground mb-1">
                     {appLock.enabled ? "New Password" : "Set Master Password"}
                   </label>
                   <input
@@ -681,7 +681,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     value={newLockPwd}
                     onChange={(e) => setNewLockPwd(e.target.value)}
                     placeholder="At least 4 characters"
-                    className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] text-[12.5px] text-[#F1F5F9]"
+                    className="w-full h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                   />
                 </div>
               </div>
@@ -690,7 +690,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   type="submit"
                   disabled={updatingLock || newLockPwd.length < 4}
-                  className="h-8 px-3.5 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[12px] font-medium disabled:opacity-45"
+                  className="h-8 px-3.5 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12px] font-medium disabled:opacity-40"
                 >
                   {appLock.enabled ? "Update Password" : "Enable App Lock"}
                 </button>
@@ -699,7 +699,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     type="button"
                     disabled={updatingLock || !curLockPwd}
                     onClick={handleDisableLock}
-                    className="h-8 px-3.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[12px] font-medium disabled:opacity-45"
+                    className="h-8 px-3.5 rounded-md bg-destructive/10 hover:bg-destructive hover:text-destructive-foreground border border-destructive/35 text-destructive text-[12px] font-medium disabled:opacity-40"
                   >
                     Disable Lock
                   </button>
@@ -709,21 +709,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Encrypted Vault Backup & Restore */}
-          <section className="space-y-3 pt-2 border-t border-[#1E2433]">
-            <h2 className="text-[13.5px] font-semibold text-[#F1F5F9]">
+          <section className="space-y-3 pt-2 border-t border-border">
+            <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em]">
               Encrypted Backup & Restore (.xvault)
             </h2>
 
             <div className="grid grid-cols-2 gap-3">
               <form
                 onSubmit={handleExport}
-                className="rounded-lg border border-[#1E2433] bg-[#0F131C] p-4 space-y-3"
+                className="rounded-lg border border-border bg-card p-4 space-y-3"
               >
-                <div className="text-[13px] font-medium text-[#E6EAF2] flex items-center gap-1.5">
-                  <Download className="w-4 h-4 text-cyan-400" />
+                <div className="text-[13px] font-medium text-foreground flex items-center gap-1.5">
+                  <Download className="w-4 h-4" />
                   Export Encrypted Backup
                 </div>
-                <p className="text-[11.5px] text-[#8490A7]">
+                <p className="text-[11.5px] text-muted-foreground">
                   Exports all accounts & presets protected with AES-256-GCM so you can safely
                   migrate to another PC.
                 </p>
@@ -732,12 +732,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   value={exportPwd}
                   onChange={(e) => setExportPwd(e.target.value)}
                   placeholder="Backup encryption password (4+ chars)"
-                  className="w-full h-8 px-2.5 rounded bg-[#0B0E15] border border-[#252D3F] text-[12px] text-[#F1F5F9]"
+                  className="w-full h-8 px-2.5 rounded-md bg-background border border-input text-[12px] text-foreground"
                 />
                 <button
                   type="submit"
                   disabled={exporting || exportPwd.length < 4}
-                  className="w-full h-8 rounded bg-[#182234] hover:bg-cyan-500 hover:text-[#071018] border border-cyan-500/35 text-cyan-200 text-[12px] font-medium transition-colors disabled:opacity-45"
+                  className="w-full h-8 rounded-md bg-secondary hover:bg-primary hover:text-primary-foreground border border-border text-secondary-foreground text-[12px] font-medium transition-colors disabled:opacity-40"
                 >
                   {exporting ? "Encrypting..." : "Download .xvault File"}
                 </button>
@@ -745,13 +745,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <form
                 onSubmit={handleImport}
-                className="rounded-lg border border-[#1E2433] bg-[#0F131C] p-4 space-y-3"
+                className="rounded-lg border border-border bg-card p-4 space-y-3"
               >
-                <div className="text-[13px] font-medium text-[#E6EAF2] flex items-center gap-1.5">
-                  <Upload className="w-4 h-4 text-cyan-400" />
+                <div className="text-[13px] font-medium text-foreground flex items-center gap-1.5">
+                  <Upload className="w-4 h-4" />
                   Restore from Backup
                 </div>
-                <p className="text-[11.5px] text-[#8490A7]">
+                <p className="text-[11.5px] text-muted-foreground">
                   Select a <code className="font-mono">.xvault</code> file and enter its
                   password to merge accounts & presets locally.
                 </p>
@@ -766,7 +766,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => vaultFileRef.current?.click()}
-                    className="h-8 px-2.5 rounded bg-[#161D2C] hover:bg-[#1E283D] border border-[#2A354D] text-[11.5px] text-[#D4DCEB] shrink-0"
+                    className="h-8 px-2.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] text-secondary-foreground shrink-0"
                   >
                     Choose File
                   </button>
@@ -775,13 +775,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     value={importPwd}
                     onChange={(e) => setImportPwd(e.target.value)}
                     placeholder={importFileName || "Backup password"}
-                    className="w-full h-8 px-2.5 rounded bg-[#0B0E15] border border-[#252D3F] text-[12px] text-[#F1F5F9]"
+                    className="w-full h-8 px-2.5 rounded-md bg-background border border-input text-[12px] text-foreground"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={importing || !importFileText || !importPwd}
-                  className="w-full h-8 rounded bg-[#182234] hover:bg-emerald-500 hover:text-[#071018] border border-emerald-500/35 text-emerald-200 text-[12px] font-medium transition-colors disabled:opacity-45"
+                  className="w-full h-8 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12px] font-medium transition-opacity disabled:opacity-40"
                 >
                   {importing ? "Restoring..." : "Decrypt & Import"}
                 </button>
@@ -790,14 +790,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Local Security Info */}
-          <section className="rounded-lg border border-cyan-500/25 bg-[#0D1821] p-4 flex items-start gap-3">
-            <Shield className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-            <div className="text-[12.5px] text-[#B8CDE0] leading-relaxed">
-              <div className="font-semibold text-[#F1F5F9]">
+          <section className="rounded-lg border border-border bg-surface-subtle p-4 flex items-start gap-3">
+            <Shield className="w-4 h-4 text-foreground shrink-0 mt-0.5" />
+            <div className="text-[12.5px] text-muted-foreground leading-relaxed">
+              <div className="font-semibold text-foreground">
                 Local Windows DPAPI Encryption
               </div>
               <p className="mt-1">
-                All <code className="font-mono text-cyan-300">.ROBLOSECURITY</code> tokens are
+                All <code className="font-mono text-foreground">.ROBLOSECURITY</code> tokens are
                 encrypted via Windows <code className="font-mono">CryptProtectData</code> before
                 being written to{" "}
                 <code className="font-mono">%APPDATA%\XernityMultiple\store.json</code>. No

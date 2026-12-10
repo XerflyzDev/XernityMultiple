@@ -8,6 +8,8 @@ import {
   ShieldCheck,
   ShieldOff,
   Lock,
+  Sun,
+  Moon,
 } from "lucide-react";
 import type { DiscordRpcStatus, MultiRobloxStatus } from "../types";
 
@@ -28,6 +30,8 @@ interface SidebarProps {
   appLockEnabled: boolean;
   onLockNow: () => void;
   discordStatus: DiscordRpcStatus | null;
+  theme: "dark" | "light";
+  onToggleTheme: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -45,6 +49,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   appLockEnabled,
   onLockNow,
   discordStatus,
+  theme,
+  onToggleTheme,
 }) => {
   const isMultiOn = multiStatus?.enabled ?? false;
 
@@ -79,18 +85,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   return (
-    <aside className="w-[236px] shrink-0 bg-[#0D1017] border-r border-[#1E2433] flex flex-col justify-between select-none">
+    <aside className="w-[236px] shrink-0 bg-sidebar border-r border-border flex flex-col justify-between select-none">
       <div>
-        {/* Brand Header */}
-        <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-[#1E2433]">
+        {/* Brand Header — Vercel Monochrome Precision */}
+        <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-border">
           <div className="flex items-center gap-2.5 min-w-0">
             <svg
-              width="28"
-              height="28"
+              width="24"
+              height="24"
               viewBox="0 0 28 28"
               fill="none"
               xmlns="http://www.w3.org/2000/svg"
-              className="shrink-0"
+              className="shrink-0 text-foreground"
             >
               <rect
                 x="1"
@@ -98,54 +104,63 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 width="26"
                 height="26"
                 rx="6"
-                fill="#111827"
-                stroke="#22D3EE"
+                fill="currentColor"
+                fillOpacity="0.08"
+                stroke="currentColor"
+                strokeOpacity="0.35"
                 strokeWidth="1.5"
               />
-              <rect x="6" y="6" width="10" height="10" rx="1.5" fill="#0EA5E9" fillOpacity="0.55" />
-              <rect x="9" y="9" width="10" height="10" rx="1.5" fill="#06B6D4" fillOpacity="0.82" />
-              <rect x="12" y="12" width="10" height="10" rx="1.5" fill="#22D3EE" />
-              <rect x="15.5" y="15.5" width="3.5" height="3.5" rx="0.5" fill="#0B0D12" />
+              <rect x="6" y="6" width="9.5" height="9.5" rx="1.5" fill="currentColor" fillOpacity="0.28" />
+              <rect x="9.25" y="9.25" width="9.5" height="9.5" rx="1.5" fill="currentColor" fillOpacity="0.58" />
+              <rect x="12.5" y="12.5" width="9.5" height="9.5" rx="1.5" fill="currentColor" />
             </svg>
             <div className="min-w-0">
-              <div className="text-[14px] font-semibold tracking-[-0.02em] text-[#F1F5F9] leading-tight truncate">
+              <div className="text-[13.5px] font-semibold tracking-[-0.025em] text-foreground leading-tight truncate">
                 XernityMultiple
               </div>
-              <div className="text-[11px] text-[#7D89A0] leading-tight">
-                v1.2.0 · Win32
+              <div className="text-[11px] text-muted-foreground leading-tight font-mono">
+                v1.3.0
               </div>
             </div>
           </div>
 
-          {appLockEnabled && (
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={onLockNow}
-              className="h-7 w-7 rounded-md bg-[#141925] hover:bg-[#1E273B] border border-[#252D3F] text-[#94A0B8] hover:text-cyan-300 flex items-center justify-center shrink-0"
-              title="Lock XernityMultiple now"
+              onClick={onToggleTheme}
+              className="h-7 w-7 rounded-md bg-transparent hover:bg-secondary text-muted-foreground hover:text-foreground border border-border flex items-center justify-center transition-colors"
+              title={theme === "dark" ? "Switch to Vercel Light" : "Switch to Vercel Dark"}
             >
-              <Lock className="w-3.5 h-3.5" />
+              {theme === "dark" ? (
+                <Sun className="w-3.5 h-3.5" />
+              ) : (
+                <Moon className="w-3.5 h-3.5" />
+              )}
             </button>
-          )}
+            {appLockEnabled && (
+              <button
+                type="button"
+                onClick={onLockNow}
+                className="h-7 w-7 rounded-md bg-transparent hover:bg-secondary text-muted-foreground hover:text-foreground border border-border flex items-center justify-center transition-colors"
+                title="Lock XernityMultiple now"
+              >
+                <Lock className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Multi-Roblox Engine Control */}
-        <div className="p-3 border-b border-[#1E2433]">
-          <div
-            className={`rounded-lg border p-3 transition-colors ${
-              isMultiOn
-                ? "bg-[#0F1E26] border-cyan-500/40"
-                : "bg-[#121621] border-[#252D3F]"
-            }`}
-          >
+        <div className="p-3 border-b border-border">
+          <div className="rounded-lg border border-border bg-card p-3 transition-colors">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 {isMultiOn ? (
-                  <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <ShieldCheck className="w-4 h-4 text-foreground shrink-0" />
                 ) : (
-                  <ShieldOff className="w-4 h-4 text-[#7D89A0] shrink-0" />
+                  <ShieldOff className="w-4 h-4 text-muted-foreground shrink-0" />
                 )}
-                <span className="text-[12.5px] font-semibold text-[#F1F5F9] truncate">
+                <span className="text-[12.5px] font-medium text-foreground truncate">
                   Multi-Roblox
                 </span>
               </div>
@@ -154,13 +169,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 role="switch"
                 aria-checked={isMultiOn}
                 onClick={() => onToggleMulti(!isMultiOn)}
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                  isMultiOn ? "bg-cyan-500" : "bg-[#2A3347]"
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                  isMultiOn
+                    ? "bg-primary border-primary"
+                    : "bg-muted border-border"
                 }`}
               >
                 <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[#0B0D12] transition-transform ${
-                    isMultiOn ? "translate-x-[18px]" : "translate-x-[3px]"
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                    isMultiOn
+                      ? "translate-x-[17px] bg-primary-foreground"
+                      : "translate-x-[2px] bg-muted-foreground"
                   }`}
                 />
               </button>
@@ -169,13 +188,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="mt-2 flex items-center gap-1.5 text-[11px]">
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  isMultiOn ? "bg-emerald-400" : "bg-[#566074]"
+                  isMultiOn ? "bg-emerald-500" : "bg-muted-foreground/50"
                 }`}
               />
-              <span className={isMultiOn ? "text-cyan-200/90" : "text-[#8490A7]"}>
-                {isMultiOn
-                  ? "Singleton Event & Mutex locked"
-                  : "Single-instance mode"}
+              <span className="text-muted-foreground truncate">
+                {isMultiOn ? "Singleton Event & Mutex locked" : "Single-instance mode"}
               </span>
             </div>
 
@@ -183,10 +200,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onSweepHandles}
               disabled={sweeping}
-              className="mt-2.5 w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11.5px] font-medium bg-[#182030] hover:bg-[#1F293D] text-[#D4DCEB] border border-[#2A344B] transition-colors disabled:opacity-50"
+              className="mt-2.5 w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11.5px] font-medium bg-secondary hover:bg-accent text-secondary-foreground border border-border transition-colors disabled:opacity-45"
               title="Close ROBLOX_singletonEvent handles in already-running Roblox windows (Ctrl+Shift+U)"
             >
-              <Unlock className="w-3.5 h-3.5 text-cyan-400" />
+              <Unlock className="w-3.5 h-3.5" />
               {sweeping ? "Unlocking..." : "Unlock Running Clients"}
             </button>
           </div>
@@ -203,12 +220,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={() => onSelectTab(item.id)}
                 className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-[13px] font-medium transition-colors ${
                   active
-                    ? "bg-[#172133] text-[#F8FAFC] border border-cyan-500/30"
-                    : "text-[#94A0B8] hover:text-[#E6EAF2] hover:bg-[#131824] border border-transparent"
+                    ? "bg-secondary text-foreground border border-border"
+                    : "text-muted-foreground hover:text-foreground hover:bg-muted/70 border border-transparent"
                 }`}
               >
                 <span className="flex items-center gap-2.5">
-                  <span className={active ? "text-cyan-400" : "text-[#6D7991]"}>
+                  <span className={active ? "text-foreground" : "text-muted-foreground"}>
                     {item.icon}
                   </span>
                   {item.label}
@@ -217,8 +234,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span
                     className={`px-1.5 py-0.5 text-[11px] font-mono tabular-nums rounded ${
                       active
-                        ? "bg-cyan-500/20 text-cyan-300"
-                        : "bg-[#1A2030] text-[#94A0B8]"
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-muted text-muted-foreground"
                     }`}
                   >
                     {item.badge}
@@ -231,39 +248,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Footer Live Telemetry */}
-      <div className="p-3 border-t border-[#1E2433] bg-[#0B0E15] text-[11.5px] space-y-1.5">
-        <div className="flex items-center justify-between text-[#8894AC]">
+      <div className="p-3.5 border-t border-border bg-surface-subtle text-[11.5px] space-y-1.5">
+        <div className="flex items-center justify-between text-muted-foreground">
           <span>Selected accounts</span>
-          <span className="font-mono tabular-nums text-[#E6EAF2]">
+          <span className="font-mono tabular-nums text-foreground">
             {selectedCount} / {accountCount}
           </span>
         </div>
-        <div className="flex items-center justify-between text-[#8894AC]">
+        <div className="flex items-center justify-between text-muted-foreground">
           <span>Active clients</span>
-          <span className="font-mono tabular-nums text-emerald-400">
+          <span className="font-mono tabular-nums text-foreground flex items-center gap-1.5">
+            {instanceCount > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+            )}
             {instanceCount} running
           </span>
         </div>
         {rejoinCount > 0 && (
-          <div className="flex items-center justify-between text-[#8894AC]">
+          <div className="flex items-center justify-between text-muted-foreground">
             <span>Watchdog active</span>
-            <span className="font-mono tabular-nums text-cyan-300">
+            <span className="font-mono tabular-nums text-foreground">
               {rejoinCount} guarded
             </span>
           </div>
         )}
         {discordStatus?.enabled && (
-          <div className="flex items-center justify-between text-[#8894AC]">
+          <div className="flex items-center justify-between text-muted-foreground">
             <span>Discord RPC</span>
-            <span
-              className={`font-medium ${
-                discordStatus.connected
-                  ? "text-[#818CF8]"
-                  : discordStatus.state === "error"
-                  ? "text-rose-400"
-                  : "text-amber-300"
-              }`}
-            >
+            <span className="font-medium text-foreground flex items-center gap-1.5">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  discordStatus.connected
+                    ? "bg-emerald-500"
+                    : discordStatus.state === "error"
+                    ? "bg-destructive"
+                    : "bg-amber-500"
+                }`}
+              />
               {discordStatus.connected
                 ? "Connected"
                 : discordStatus.state === "missing_client_id"
@@ -274,9 +295,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </div>
         )}
-        <div className="flex items-center justify-between text-[#8894AC]">
+        <div className="flex items-center justify-between text-muted-foreground">
           <span>Roblox RAM</span>
-          <span className="font-mono tabular-nums text-[#D4DCEB]">
+          <span className="font-mono tabular-nums text-foreground">
             {totalMemoryMb >= 1024
               ? `${(totalMemoryMb / 1024).toFixed(2)} GB`
               : `${totalMemoryMb.toFixed(0)} MB`}
