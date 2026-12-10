@@ -1,0 +1,78 @@
+name: Release XernityMultiple
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.3.0)"
+        required: true
+        default: "v1.3.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend (TypeScript + Vite)
+        run: npm run build
+
+      - name: Build standalone Windows executable
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Package release artifacts and checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item "src-tauri/target/release/xernity-multiple.exe" "release/XernityMultiple.exe" -Force
+          $hash = (Get-FileHash -Path "release/XernityMultiple.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  XernityMultiple.exe" | Out-File -FilePath "release/SHA256SUMS.txt" -Encoding ascii -NoNewline
+          $sizeMb = [math]::Round((Get-Item "release/XernityMultiple.exe").Length / 1MB, 2)
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ASSET_HASH=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ASSET_SIZE_MB=$sizeMb" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: XernityMultiple ${{ env.RELEASE_TAG }}
+          generate_release_notes: true
+          body: |
+            ## XernityMultiple ${{ env.RELEASE_TAG }}
+
+            Lightweight native Windows **Roblox Multi-Instance & Account Manager** built with **Tauri v2 (Rust + Win32 API)** and **React**.
+
+            > Clean & safe by design: does **not** modify Roblox FastFlags or inject into Roblox client memory.
+
+            ### Downloads & Verification
+            - **Windows x64 Standalone**: `XernityMultiple.exe` (${{ env.ASSET_SIZE_MB }} MB)
+            - **SHA-256**: `${{ env.ASSET_HASH }}`
+          files: |
+            release/XernityMultiple.exe
+            release/SHA256SUMS.txt
