@@ -1,4 +1,5 @@
 mod browser_login;
+mod discord_rpc;
 mod dpapi;
 mod hotkeys;
 mod multi_roblox;
@@ -9,6 +10,7 @@ mod watchdog;
 mod window_manager;
 
 use chrono::Utc;
+use discord_rpc::{DiscordRpcConfig, DiscordRpcManager, DiscordRpcStatus};
 use multi_roblox::{MultiRobloxEngine, MultiRobloxStatus};
 use roblox_api::{PlaceInfo, ResolvedShareLink, ServerListPage};
 use serde::{Deserialize, Serialize};
@@ -27,7 +29,25 @@ pub struct AppState {
     pub store: Mutex<AppDataStore>,
     pub multi_engine: MultiRobloxEngine,
     pub watchdog: WatchdogTracker,
+    pub discord_rpc: DiscordRpcManager,
     pub unlocked: AtomicBool,
+}
+
+impl AppState {
+    pub fn sync_discord_presence(
+        &self,
+        active_clients: usize,
+        guarded_clients: usize,
+        total_accounts: usize,
+        multi_roblox_on: bool,
+    ) {
+        self.discord_rpc.update_counts(
+            active_clients,
+            guarded_clients,
+            total_accounts,
+            multi_roblox_on,
+        );
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -564,11 +584,59 @@ fn import_encrypted_backup(
     })
 }
 
+// ─── Discord Rich Presence Commands ──────────────────────────────────────────
+
+#[tauri::command]
+fn get_discord_rpc_config(state: State<'_, AppState>) -> DiscordRpcConfig {
+    state.store.lock().unwrap().discord_rpc.clone()
+}
+
+#[tauri::command]
+fn get_discord_rpc_status(state: State<'_, AppState>) -> DiscordRpcStatus {
+    state.discord_rpc.get_status()
+}
+
+#[tauri::command]
+fn save_discord_rpc_config(
+    config: DiscordRpcConfig,
+    state: State<'_, AppState>,
+) -> Result<DiscordRpcStatus, String> {
+    {
+        let mut store = state.store.lock().unwrap();
+        store.discord_rpc = config.clone();
+        storage::save_store(&store)?;
+    }
+    state.discord_rpc.update_config(config);
+    Ok(state.discord_rpc.get_status())
+}
+
+#[tauri::command]
+fn reconnect_discord_rpc(state: State<'_, AppState>) -> DiscordRpcStatus {
+    state.discord_rpc.force_reconnect();
+    state.discord_rpc.get_status()
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err("Only https:// URLs are allowed.".to_string());
+    }
+    window_manager::open_roblox_uri(trimmed)
+}
+
 // ─── Launching & Game Metadata Commands ──────────────────────────────────────
 
 #[tauri::command]
-async fn fetch_place_info(place_id: String) -> Result<PlaceInfo, String> {
-    roblox_api::get_place_info(&place_id).await
+async fn fetch_place_info(
+    place_id: String,
+    state: State<'_, AppState>,
+) -> Result<PlaceInfo, String> {
+    let info = roblox_api::get_place_info(&place_id).await?;
+    state
+        .discord_rpc
+        .set_current_game(Some(info.name.clone()), info.icon_url.clone());
+    Ok(info)
 }
 
 #[tauri::command]
@@ -829,14 +897,21 @@ fn list_monitors() -> Vec<MonitorInfo> {
 #[tauri::command]
 fn list_roblox_instances(state: State<'_, AppState>) -> Vec<RobloxInstanceInfo> {
     let mut instances = window_manager::list_roblox_instances();
+    let mut guarded = 0usize;
     for inst in &mut instances {
         if let Some(sess) = state.watchdog.get_by_pid(inst.pid) {
             inst.account_id = Some(sess.account_id);
             inst.username = Some(sess.username);
             inst.auto_rejoin = sess.auto_rejoin;
             inst.relaunch_count = sess.relaunch_count;
+            if sess.auto_rejoin {
+                guarded += 1;
+            }
         }
     }
+    let total_accounts = state.store.lock().unwrap().accounts.len();
+    let multi_on = state.multi_engine.get_status().enabled;
+    state.sync_discord_presence(instances.len(), guarded, total_accounts, multi_on);
     instances
 }
 
@@ -950,11 +1025,13 @@ pub fn run() {
         multi_engine.set_enabled(true);
     }
     let starts_unlocked = !loaded_store.app_lock.enabled;
+    let discord_rpc = DiscordRpcManager::new(loaded_store.discord_rpc.clone());
 
     let app_state = AppState {
         store: Mutex::new(loaded_store),
         multi_engine,
         watchdog: WatchdogTracker::new(),
+        discord_rpc,
         unlocked: AtomicBool::new(starts_unlocked),
     };
 
@@ -1101,6 +1178,11 @@ pub fn run() {
             refresh_accounts_status,
             export_encrypted_backup,
             import_encrypted_backup,
+            get_discord_rpc_config,
+            get_discord_rpc_status,
+            save_discord_rpc_config,
+            reconnect_discord_rpc,
+            open_external_url,
             fetch_place_info,
             fetch_public_servers,
             resolve_share_link,

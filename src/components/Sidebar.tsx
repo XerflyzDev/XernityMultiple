@@ -9,7 +9,7 @@ import {
   ShieldOff,
   Lock,
 } from "lucide-react";
-import type { MultiRobloxStatus } from "../types";
+import type { DiscordRpcStatus, MultiRobloxStatus } from "../types";
 
 export type NavTab = "accounts" | "instances" | "servers" | "settings";
 
@@ -27,6 +27,7 @@ interface SidebarProps {
   sweeping: boolean;
   appLockEnabled: boolean;
   onLockNow: () => void;
+  discordStatus: DiscordRpcStatus | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -43,6 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   sweeping,
   appLockEnabled,
   onLockNow,
+  discordStatus,
 }) => {
   const isMultiOn = multiStatus?.enabled ?? false;
 
@@ -110,7 +112,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 XernityMultiple
               </div>
               <div className="text-[11px] text-[#7D89A0] leading-tight">
-                v1.1.0 · Win32
+                v1.2.0 · Win32
               </div>
             </div>
           </div>
@@ -247,6 +249,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Watchdog active</span>
             <span className="font-mono tabular-nums text-cyan-300">
               {rejoinCount} guarded
+            </span>
+          </div>
+        )}
+        {discordStatus?.enabled && (
+          <div className="flex items-center justify-between text-[#8894AC]">
+            <span>Discord RPC</span>
+            <span
+              className={`font-medium ${
+                discordStatus.connected
+                  ? "text-[#818CF8]"
+                  : discordStatus.state === "error"
+                  ? "text-rose-400"
+                  : "text-amber-300"
+              }`}
+            >
+              {discordStatus.connected
+                ? "Connected"
+                : discordStatus.state === "missing_client_id"
+                ? "Needs ID"
+                : discordStatus.state === "error"
+                ? "Error"
+                : "Waiting"}
             </span>
           </div>
         )}

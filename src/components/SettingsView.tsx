@@ -8,14 +8,28 @@ import {
   Lock,
   Unlock,
   Keyboard,
+  Radio,
+  ExternalLink,
+  RefreshCw,
 } from "lucide-react";
-import type { AppLockStatus, AppSettings, MonitorInfo } from "../types";
+import type {
+  AppLockStatus,
+  AppSettings,
+  DiscordRpcConfig,
+  DiscordRpcStatus,
+  MonitorInfo,
+} from "../types";
 
 interface SettingsViewProps {
   settings: AppSettings;
   monitors: MonitorInfo[];
   appLock: AppLockStatus;
+  discordConfig: DiscordRpcConfig;
+  discordStatus: DiscordRpcStatus | null;
   onSave: (s: AppSettings) => Promise<void>;
+  onSaveDiscordRpc: (cfg: DiscordRpcConfig) => Promise<void>;
+  onReconnectDiscordRpc: () => Promise<void>;
+  onOpenExternal: (url: string) => void;
   onConfigureAppLock: (
     enable: boolean,
     currentPassword?: string,
@@ -29,12 +43,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   monitors,
   appLock,
+  discordConfig,
+  discordStatus,
   onSave,
+  onSaveDiscordRpc,
+  onReconnectDiscordRpc,
+  onOpenExternal,
   onConfigureAppLock,
   onExportBackup,
   onImportBackup,
 }) => {
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [rpcDraft, setRpcDraft] = useState<DiscordRpcConfig>(discordConfig);
+  const [savingRpc, setSavingRpc] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -55,6 +76,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    setRpcDraft(discordConfig);
+  }, [discordConfig]);
+
+  const handleSaveDiscord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingRpc(true);
+    try {
+      await onSaveDiscordRpc(rpcDraft);
+    } finally {
+      setSavingRpc(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -394,6 +429,203 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </form>
+
+          {/* Discord Rich Presence */}
+          <section className="space-y-3 pt-2 border-t border-[#1E2433]">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[13.5px] font-semibold text-[#F1F5F9] flex items-center gap-2">
+                <Radio className="w-4 h-4 text-[#818CF8]" />
+                Discord Rich Presence (RPC)
+              </h2>
+              <span
+                className={`text-[11.5px] px-2 py-0.5 rounded border ${
+                  discordStatus?.connected
+                    ? "bg-indigo-500/15 border-indigo-400/40 text-indigo-200"
+                    : discordStatus?.state === "error"
+                    ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                    : discordStatus?.enabled
+                    ? "bg-amber-500/15 border-amber-500/35 text-amber-200"
+                    : "bg-[#141925] border-[#252D3F] text-[#8894AC]"
+                }`}
+              >
+                {discordStatus?.connected
+                  ? "Connected to Discord"
+                  : discordStatus?.state === "missing_client_id"
+                  ? "Client ID Required"
+                  : discordStatus?.state === "error"
+                  ? "Connection Error"
+                  : discordStatus?.enabled
+                  ? "Waiting for Discord..."
+                  : "Disabled"}
+              </span>
+            </div>
+
+            <form
+              onSubmit={handleSaveDiscord}
+              className="rounded-lg border border-[#1E2433] bg-[#0F131C] p-4 space-y-4"
+            >
+              <label className="flex items-center justify-between gap-4 cursor-pointer">
+                <div>
+                  <div className="text-[13px] font-medium text-[#E6EAF2]">
+                    Enable Discord Rich Presence
+                  </div>
+                  <div className="text-[12px] text-[#8490A7] mt-0.5">
+                    Displays your live XernityMultiple session on your Discord profile (never
+                    shares Roblox usernames, User IDs, or private server codes).
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={rpcDraft.enabled}
+                  onChange={(e) => setRpcDraft({ ...rpcDraft, enabled: e.target.checked })}
+                  className="w-4 h-4 accent-indigo-400 shrink-0"
+                />
+              </label>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[12px] font-medium text-[#A6B2C7]">
+                    Discord Application Client ID
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenExternal("https://discord.com/developers/applications")
+                    }
+                    className="text-[11.5px] text-indigo-300 hover:text-indigo-200 inline-flex items-center gap-1"
+                  >
+                    Open Discord Developer Portal
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={rpcDraft.clientId}
+                  onChange={(e) => setRpcDraft({ ...rpcDraft, clientId: e.target.value })}
+                  placeholder="e.g. 1234567890123456789"
+                  className="w-full h-9 px-2.5 rounded-md bg-[#0B0E15] border border-[#252D3F] font-mono text-[12.5px] text-[#F1F5F9] placeholder:text-[#525E75]"
+                />
+                <p className="mt-1 text-[11.5px] text-[#7D89A0]">
+                  Create an app named <strong>XernityMultiple</strong> in Discord Developer Portal
+                  and paste its numeric <strong>Application ID</strong> here.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 text-[12.5px] text-[#CBD5E1]">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rpcDraft.showInstanceCount}
+                    onChange={(e) =>
+                      setRpcDraft({ ...rpcDraft, showInstanceCount: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-indigo-400"
+                  />
+                  Show active Roblox client count
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rpcDraft.showGameName}
+                    onChange={(e) =>
+                      setRpcDraft({ ...rpcDraft, showGameName: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-indigo-400"
+                  />
+                  Show current game name & icon
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rpcDraft.showElapsedTime}
+                    onChange={(e) =>
+                      setRpcDraft({ ...rpcDraft, showElapsedTime: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-indigo-400"
+                  />
+                  Show elapsed session timer
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rpcDraft.showGithubButton}
+                    onChange={(e) =>
+                      setRpcDraft({ ...rpcDraft, showGithubButton: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 accent-indigo-400"
+                  />
+                  Show GitHub button on profile
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11.5px] text-[#A6B2C7] mb-1">
+                    Custom Details (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={rpcDraft.customDetails}
+                    onChange={(e) =>
+                      setRpcDraft({ ...rpcDraft, customDetails: e.target.value })
+                    }
+                    placeholder="Auto (e.g. Playing Blox Fruits)"
+                    className="w-full h-8 px-2.5 rounded bg-[#0B0E15] border border-[#252D3F] text-[12px] text-[#F1F5F9] placeholder:text-[#525E75]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-[#A6B2C7] mb-1">
+                    Custom State (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={rpcDraft.customState}
+                    onChange={(e) =>
+                      setRpcDraft({ ...rpcDraft, customState: e.target.value })
+                    }
+                    placeholder="Auto (e.g. 3 clients · Multi-Roblox ON)"
+                    className="w-full h-8 px-2.5 rounded bg-[#0B0E15] border border-[#252D3F] text-[12px] text-[#F1F5F9] placeholder:text-[#525E75]"
+                  />
+                </div>
+              </div>
+
+              {/* Live Presence Preview */}
+              {discordStatus && (
+                <div className="rounded-md bg-[#0B0E15] border border-[#232B3E] p-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-medium text-[#7D89A0]">
+                      Live Discord Status · {discordStatus.message}
+                    </div>
+                    <div className="mt-1 text-[12.5px] font-semibold text-[#F1F5F9] truncate">
+                      {discordStatus.detailsPreview || "Roblox Multi-Instance Manager"}
+                    </div>
+                    <div className="text-[12px] text-[#9AA6BD] truncate">
+                      {discordStatus.statePreview || "Multi-Roblox ON"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onReconnectDiscordRpc}
+                    className="h-8 px-2.5 rounded bg-[#161D2C] hover:bg-[#1F293F] border border-[#2A354D] text-[11.5px] text-[#D4DCEB] flex items-center gap-1.5 shrink-0"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-indigo-300" />
+                    Reconnect
+                  </button>
+                </div>
+              )}
+
+              <div>
+                <button
+                  type="submit"
+                  disabled={savingRpc}
+                  className="h-8 px-3.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-[#070B14] text-[12.5px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingRpc ? "Applying..." : "Save Discord RPC"}
+                </button>
+              </div>
+            </form>
+          </section>
 
           {/* Master Password App Lock */}
           <section className="space-y-3 pt-2 border-t border-[#1E2433]">

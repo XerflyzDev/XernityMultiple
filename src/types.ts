@@ -152,3 +152,23 @@ export interface BackupImportSummary {
   accountsImported: number;
   presetsImported: number;
 }
+
+export interface DiscordRpcConfig {
+  enabled: boolean;
+  clientId: string;
+  showInstanceCount: boolean;
+  showGameName: boolean;
+  showElapsedTime: boolean;
+  showGithubButton: boolean;
+  customDetails: string;
+  customState: string;
+}
+
+export interface DiscordRpcStatus {
+  enabled: boolean;
+  connected: boolean;
+  state: "disabled" | "missing_client_id" | "waiting" | "connected" | "error";
+  message: string;
+  detailsPreview: string;
+  statePreview: string;
+}

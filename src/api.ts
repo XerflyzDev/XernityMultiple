@@ -5,6 +5,8 @@ import type {
   AppSettings,
   BackupImportSummary,
   BulkImportResult,
+  DiscordRpcConfig,
+  DiscordRpcStatus,
   GamePreset,
   LaunchProgressEvent,
   LaunchRequest,
@@ -71,6 +73,14 @@ export const api = {
   resolveShareLink: (url: string) => invoke<ResolvedShareLink>("resolve_share_link", { url }),
   launchAccounts: (req: LaunchRequest) =>
     invoke<LaunchProgressEvent[]>("launch_accounts", { req }),
+
+  // Discord Rich Presence
+  getDiscordRpcConfig: () => invoke<DiscordRpcConfig>("get_discord_rpc_config"),
+  getDiscordRpcStatus: () => invoke<DiscordRpcStatus>("get_discord_rpc_status"),
+  saveDiscordRpcConfig: (config: DiscordRpcConfig) =>
+    invoke<DiscordRpcStatus>("save_discord_rpc_config", { config }),
+  reconnectDiscordRpc: () => invoke<DiscordRpcStatus>("reconnect_discord_rpc"),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 
   // Settings & Presets
   getSettings: () => invoke<AppSettings>("get_settings"),

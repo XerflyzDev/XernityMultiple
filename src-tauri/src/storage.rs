@@ -121,6 +121,7 @@ pub struct AppDataStore {
     pub presets: Vec<GamePreset>,
     pub settings: AppSettings,
     pub app_lock: AppLockConfig,
+    pub discord_rpc: crate::discord_rpc::DiscordRpcConfig,
 }
 
 pub fn data_dir() -> PathBuf {

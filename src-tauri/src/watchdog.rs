@@ -177,6 +177,26 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 state.watchdog.snapshot()
             };
 
+            // Keep Discord Rich Presence live even when minimized to System Tray
+            {
+                let state = app.state::<AppState>();
+                let total_accounts = state.store.lock().unwrap().accounts.len();
+                let multi_on = state.multi_engine.get_status().enabled;
+                let guarded_count = tracked
+                    .iter()
+                    .filter(|s| s.auto_rejoin && alive_pids.contains(&s.pid))
+                    .count();
+                let prev = state.discord_rpc.get_status();
+                if prev.enabled {
+                    state.sync_discord_presence(
+                        alive_pids.len(),
+                        guarded_count,
+                        total_accounts,
+                        multi_on,
+                    );
+                }
+            }
+
             let (global_auto_rejoin, auto_close, auto_tag, randomize_btid) = {
                 let state = app.state::<AppState>();
                 let st = state.store.lock().unwrap();

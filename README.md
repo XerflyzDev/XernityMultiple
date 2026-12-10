@@ -27,6 +27,9 @@ A lightweight, native Windows **Roblox Multi-Instance & Account Manager** built 
     - `Ctrl + Shift + G` — Arrange Roblox windows (Auto Grid)
     - `Ctrl + Shift + M` — Minimize all Roblox windows
     - `Ctrl + Shift + U` — Unlock running Roblox clients
+- **Discord Rich Presence (Native Windows IPC)**
+  - Zero-dependency Windows Named Pipe Discord RPC client with automatic reconnect and live preview.
+  - Shows active Roblox client count, current game title & icon, elapsed timer, and optional GitHub link button—without ever leaking Roblox usernames, User IDs, or private server codes.
 
 ## Development & Building
 

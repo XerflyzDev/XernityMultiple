@@ -8,6 +8,8 @@ import type {
   AppSettings,
   BulkImportProgress,
   BulkImportResult,
+  DiscordRpcConfig,
+  DiscordRpcStatus,
   GamePreset,
   LaunchProgressEvent,
   MonitorInfo,
@@ -45,12 +47,25 @@ const DEFAULT_SETTINGS: AppSettings = {
   lastPrivateServerLink: "",
 };
 
+const DEFAULT_DISCORD_RPC: DiscordRpcConfig = {
+  enabled: false,
+  clientId: "",
+  showInstanceCount: true,
+  showGameName: true,
+  showElapsedTime: true,
+  showGithubButton: true,
+  customDetails: "",
+  customState: "",
+};
+
 export const App: React.FC = () => {
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: true });
   const [bootLoaded, setBootLoaded] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>("accounts");
   const [multiStatus, setMultiStatus] = useState<MultiRobloxStatus | null>(null);
+  const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig>(DEFAULT_DISCORD_RPC);
+  const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus | null>(null);
   const [accounts, setAccounts] = useState<AccountPublic[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [presets, setPresets] = useState<GamePreset[]>([]);
@@ -92,8 +107,12 @@ export const App: React.FC = () => {
 
   const refreshInstances = useCallback(async () => {
     try {
-      const list = await api.listRobloxInstances();
+      const [list, rpcSt] = await Promise.all([
+        api.listRobloxInstances(),
+        api.getDiscordRpcStatus(),
+      ]);
       setInstances(list);
+      setDiscordStatus(rpcSt);
     } catch {
       // ignore polling errors
     }
@@ -101,7 +120,7 @@ export const App: React.FC = () => {
 
   const hydrateData = useCallback(async () => {
     try {
-      const [st, accs, prs, sets, insts, mons, lockSt] = await Promise.all([
+      const [st, accs, prs, sets, insts, mons, lockSt, rpcCfg, rpcSt] = await Promise.all([
         api.getMultiRobloxStatus(),
         api.listAccounts(),
         api.listPresets(),
@@ -109,9 +128,13 @@ export const App: React.FC = () => {
         api.listRobloxInstances(),
         api.listMonitors(),
         api.getAppLockStatus(),
+        api.getDiscordRpcConfig(),
+        api.getDiscordRpcStatus(),
       ]);
       setAppLock(lockSt);
       setMultiStatus(st);
+      setDiscordConfig(rpcCfg);
+      setDiscordStatus(rpcSt);
       setAccounts(accs);
       setPresets(prs);
       setSettings(sets);
@@ -560,6 +583,44 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSaveDiscordRpc = async (cfg: DiscordRpcConfig) => {
+    try {
+      const st = await api.saveDiscordRpcConfig(cfg);
+      setDiscordConfig(cfg);
+      setDiscordStatus(st);
+      pushToast(
+        cfg.enabled ? "Discord Rich Presence saved" : "Discord Rich Presence disabled",
+        "success"
+      );
+      setTimeout(async () => {
+        try {
+          setDiscordStatus(await api.getDiscordRpcStatus());
+        } catch {
+          // ignore
+        }
+      }, 1500);
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleReconnectDiscordRpc = async () => {
+    try {
+      const st = await api.reconnectDiscordRpc();
+      setDiscordStatus(st);
+      pushToast("Triggered Discord RPC reconnect", "info");
+      setTimeout(async () => {
+        try {
+          setDiscordStatus(await api.getDiscordRpcStatus());
+        } catch {
+          // ignore
+        }
+      }, 1800);
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
   if (bootLoaded && appLock.enabled && !appLock.unlocked) {
     return <LockScreen onUnlock={handleUnlock} />;
   }
@@ -583,6 +644,7 @@ export const App: React.FC = () => {
         sweeping={sweeping}
         appLockEnabled={appLock.enabled}
         onLockNow={handleLockNow}
+        discordStatus={discordStatus}
       />
 
       <main className="flex-1 min-w-0 h-full flex flex-col bg-[#0B0D12]">
@@ -720,7 +782,12 @@ export const App: React.FC = () => {
             settings={settings}
             monitors={monitors}
             appLock={appLock}
+            discordConfig={discordConfig}
+            discordStatus={discordStatus}
             onSave={handleSaveSettings}
+            onSaveDiscordRpc={handleSaveDiscordRpc}
+            onReconnectDiscordRpc={handleReconnectDiscordRpc}
+            onOpenExternal={(url) => api.openExternalUrl(url).catch(() => {})}
             onConfigureAppLock={handleConfigureAppLock}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
