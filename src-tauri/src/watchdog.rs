@@ -348,6 +348,19 @@ pub fn start_watchdog_loop(app: AppHandle) {
                     let _ = state.multi_engine.sweep_singleton_handles();
                 }
 
+                let (multi_enabled, auto_close) = {
+                    let state = app.state::<AppState>();
+                    let store = state.store.lock().unwrap();
+                    (
+                        store.settings.multi_roblox_enabled,
+                        store.settings.auto_close_singleton_handles,
+                    )
+                };
+                if multi_enabled {
+                    let state = app.state::<AppState>();
+                    state.multi_engine.ensure_claimed(auto_close);
+                }
+
                 let pids_before: HashSet<u32> =
                     window_manager::list_roblox_pids().into_iter().collect();
 

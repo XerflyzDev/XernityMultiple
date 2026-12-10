@@ -329,7 +329,7 @@ async fn configure_app_lock(
 #[tauri::command]
 fn get_multi_roblox_status(state: State<'_, AppState>) -> Result<MultiRobloxStatus, String> {
     require_unlocked(&state)?;
-    Ok(state.multi_engine.get_status())
+    Ok(state.multi_engine.refresh_status())
 }
 
 #[tauri::command]
@@ -898,8 +898,13 @@ async fn launch_accounts(
         )
     };
 
-    if multi_enabled && !state.multi_engine.get_status().enabled {
-        state.multi_engine.set_enabled(true);
+    if multi_enabled {
+        let st = state.multi_engine.get_status();
+        if !st.enabled {
+            state.multi_engine.set_enabled(true);
+        } else {
+            state.multi_engine.ensure_claimed(auto_close);
+        }
     }
 
     let delay_ms = req.delay_ms.unwrap_or(default_delay);

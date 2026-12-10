@@ -1,8 +1,8 @@
 {
   "minVersion": "1.5.0",
-  "latestVersion": "1.5.1",
+  "latestVersion": "1.5.2",
   "releaseUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest",
   "downloadUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/XernityMultiple.exe",
   "checksumUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/SHA256SUMS.txt",
-  "message": "Update to the latest version of XernityMultiple for security fixes and new features."
+  "message": "Update to v1.5.2 to fix multi-instance launching (prevents the 2nd Roblox window from closing the 1st)."
 }

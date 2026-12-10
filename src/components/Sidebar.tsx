@@ -223,14 +223,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
 
-            <div className="mt-2 flex items-center gap-1.5 text-[11px]">
+            <div
+              className="mt-2 flex items-center gap-1.5 text-[11px]"
+              title={multiStatus?.message ?? undefined}
+            >
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                  isMultiOn ? "bg-emerald-500" : "bg-muted-foreground/50"
+                  !isMultiOn
+                    ? "bg-muted-foreground/50"
+                    : multiStatus?.eventHeld
+                    ? "bg-emerald-500"
+                    : "bg-amber-500"
                 }`}
               />
               <span className="text-muted-foreground truncate">
-                {isMultiOn ? "Singleton Event & Mutex locked" : "Single-instance mode"}
+                {!isMultiOn
+                  ? "Single-instance mode"
+                  : multiStatus?.eventHeld
+                  ? "Singleton Event blocked & Mutex locked"
+                  : "Event held by Roblox — click Unlock"}
               </span>
             </div>
 

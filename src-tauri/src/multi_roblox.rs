@@ -5,14 +5,16 @@ use std::ffi::c_void;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use windows::core::{s, w};
+use std::time::Duration;
+use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS,
     ERROR_ALREADY_EXISTS, HANDLE, NTSTATUS, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE,
+    CreateMutexW, GetCurrentProcess, OpenEventW, OpenProcess, ReleaseMutex, PROCESS_DUP_HANDLE,
+    SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,13 +27,50 @@ pub struct MultiRobloxStatus {
 }
 
 enum ControlMsg {
-    Enable(Sender<(bool, bool, String)>),
+    Enable {
+        allow_sweep: bool,
+        reply: Sender<(bool, bool, String)>,
+    },
     Disable(Sender<()>),
 }
 
 pub struct MultiRobloxEngine {
     tx: Mutex<Sender<ControlMsg>>,
     status: Arc<Mutex<MultiRobloxStatus>>,
+}
+
+/// Returns `true` when another process (typically an already-running `RobloxPlayerBeta.exe`)
+/// currently owns `ROBLOX_singletonEvent` as a Windows `Event` kernel object.
+/// While that Event exists, launching a second Roblox client will call `SetEvent` on it
+/// and cause the first Roblox window to exit.
+pub fn is_roblox_singleton_event_active() -> bool {
+    unsafe {
+        match OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("ROBLOX_singletonEvent")) {
+            Ok(h) if !h.is_invalid() => {
+                let _ = CloseHandle(h);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+unsafe fn try_claim_named_mutex(name: PCWSTR) -> Result<(HANDLE, bool), String> {
+    match CreateMutexW(None, true, name) {
+        Ok(h) if !h.is_invalid() => {
+            let already_existed = GetLastError() == ERROR_ALREADY_EXISTS;
+            Ok((h, already_existed))
+        }
+        Ok(_) => Err("returned invalid handle".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+unsafe fn release_and_close_mutex(handle: &mut Option<HANDLE>) {
+    if let Some(h) = handle.take() {
+        let _ = ReleaseMutex(h);
+        let _ = CloseHandle(h);
+    }
 }
 
 impl MultiRobloxEngine {
@@ -46,60 +85,116 @@ impl MultiRobloxEngine {
 
         thread::spawn(move || {
             let mut mutex_handle: Option<HANDLE> = None;
-            let mut event_handle: Option<HANDLE> = None;
+            // IMPORTANT: `ROBLOX_singletonEvent` MUST be created as a Windows MUTEX (Mutant),
+            // NEVER as a Windows Event (`CreateEventW`)!
+            // If we created an Event, Roblox #1 would attach and wait on our Event and Roblox #2
+            // would call `SetEvent` on that exact Event — immediately closing Roblox #1.
+            // By occupying the name `ROBLOX_singletonEvent` with a Mutex kernel object instead,
+            // every Roblox client's `CreateEventW("ROBLOX_singletonEvent")` fails with
+            // `ERROR_INVALID_HANDLE` (object type mismatch), preventing any client from signaling
+            // or closing another instance.
+            let mut event_blocker_handle: Option<HANDLE> = None;
 
             while let Ok(msg) = rx.recv() {
                 match msg {
-                    ControlMsg::Enable(reply) => {
+                    ControlMsg::Enable { allow_sweep, reply } => {
                         let mut notes = Vec::new();
+                        let mut event_err: Option<String> = None;
 
                         if mutex_handle.is_none() {
                             unsafe {
-                                match CreateMutexW(None, true, w!("ROBLOX_singletonMutex")) {
-                                    Ok(h) if !h.is_invalid() => {
-                                        if GetLastError() == ERROR_ALREADY_EXISTS {
-                                            notes.push("Mutex already existed (attached)".to_string());
+                                match try_claim_named_mutex(w!("ROBLOX_singletonMutex")) {
+                                    Ok((h, already)) => {
+                                        if already {
+                                            notes.push("Mutex attached".to_string());
                                         }
                                         mutex_handle = Some(h);
                                     }
-                                    Ok(_) => notes.push("Mutex returned invalid handle".to_string()),
                                     Err(e) => notes.push(format!("Mutex error: {}", e)),
                                 }
                             }
                         }
 
-                        if event_handle.is_none() {
+                        if event_blocker_handle.is_none() {
                             unsafe {
-                                match CreateEventW(None, true, false, w!("ROBLOX_singletonEvent")) {
-                                    Ok(h) if !h.is_invalid() => {
-                                        if GetLastError() == ERROR_ALREADY_EXISTS {
-                                            notes.push("Event already existed (attached)".to_string());
-                                        }
-                                        event_handle = Some(h);
+                                match try_claim_named_mutex(w!("ROBLOX_singletonEvent")) {
+                                    Ok((h, _)) => {
+                                        event_blocker_handle = Some(h);
                                     }
-                                    Ok(_) => notes.push("Event returned invalid handle".to_string()),
-                                    Err(e) => notes.push(format!("Event error: {}", e)),
+                                    Err(e) => {
+                                        event_err = Some(e);
+                                    }
                                 }
                             }
                         }
 
-                        let msg_str = if notes.is_empty() {
-                            "Active — holding ROBLOX_singletonEvent & ROBLOX_singletonMutex"
+                        // If Roblox was already running before XernityMultiple enabled Multi-Roblox,
+                        // Roblox already created `ROBLOX_singletonEvent` as an Event, causing our
+                        // Mutex claim to fail with ERROR_INVALID_HANDLE (type mismatch).
+                        // Sweep Roblox's singleton handle and immediately retry claiming the Mutex.
+                        if event_blocker_handle.is_none() && allow_sweep {
+                            if let Ok(closed) = close_roblox_singleton_handles() {
+                                if closed > 0 {
+                                    thread::sleep(Duration::from_millis(80));
+                                }
+                            }
+                            if mutex_handle.is_none() {
+                                unsafe {
+                                    if let Ok((h, _)) =
+                                        try_claim_named_mutex(w!("ROBLOX_singletonMutex"))
+                                    {
+                                        mutex_handle = Some(h);
+                                    }
+                                }
+                            }
+                            unsafe {
+                                match try_claim_named_mutex(w!("ROBLOX_singletonEvent")) {
+                                    Ok((h, _)) => {
+                                        event_blocker_handle = Some(h);
+                                        event_err = None;
+                                    }
+                                    Err(e) => {
+                                        event_err = Some(e);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Final ground-truth verification: ensure `ROBLOX_singletonEvent` is NOT
+                        // currently held as an Event by Roblox.
+                        let roblox_still_holds_event = is_roblox_singleton_event_active();
+                        if roblox_still_holds_event {
+                            unsafe {
+                                release_and_close_mutex(&mut event_blocker_handle);
+                            }
+                        }
+
+                        let msg_str = if roblox_still_holds_event || event_blocker_handle.is_none()
+                        {
+                            let detail = event_err
+                                .map(|e| format!(" ({})", e))
+                                .unwrap_or_default();
+                            format!(
+                                "ROBLOX_singletonEvent is currently held by an existing Roblox window{} — close running Roblox windows or click Unlock Running Clients",
+                                detail
+                            )
+                        } else if notes.is_empty() {
+                            "Active — blocking ROBLOX_singletonEvent & holding ROBLOX_singletonMutex"
                                 .to_string()
                         } else {
                             format!("Active ({})", notes.join("; "))
                         };
 
-                        let _ = reply.send((mutex_handle.is_some(), event_handle.is_some(), msg_str));
+                        let _ = reply.send((
+                            mutex_handle.is_some(),
+                            event_blocker_handle.is_some() && !roblox_still_holds_event,
+                            msg_str,
+                        ));
                     }
                     ControlMsg::Disable(reply) => {
                         unsafe {
-                            if let Some(h) = mutex_handle.take() {
-                                let _ = CloseHandle(h);
-                            }
-                            if let Some(h) = event_handle.take() {
-                                let _ = CloseHandle(h);
-                            }
+                            release_and_close_mutex(&mut mutex_handle);
+                            release_and_close_mutex(&mut event_blocker_handle);
                         }
                         let _ = reply.send(());
                     }
@@ -108,12 +203,8 @@ impl MultiRobloxEngine {
 
             // Cleanup on exit
             unsafe {
-                if let Some(h) = mutex_handle.take() {
-                    let _ = CloseHandle(h);
-                }
-                if let Some(h) = event_handle.take() {
-                    let _ = CloseHandle(h);
-                }
+                release_and_close_mutex(&mut mutex_handle);
+                release_and_close_mutex(&mut event_blocker_handle);
             }
         });
 
@@ -123,31 +214,65 @@ impl MultiRobloxEngine {
         }
     }
 
-    pub fn set_enabled(&self, enable: bool) -> MultiRobloxStatus {
+    fn enable_internal(&self, allow_sweep: bool) -> MultiRobloxStatus {
         let tx = self.tx.lock().unwrap();
-        if enable {
-            let (rtx, rrx) = mpsc::channel();
-            let _ = tx.send(ControlMsg::Enable(rtx));
-            if let Ok((m, e, msg)) = rrx.recv() {
-                let mut st = self.status.lock().unwrap();
-                st.enabled = true;
-                st.mutex_held = m;
-                st.event_held = e;
-                st.message = msg;
-                return st.clone();
-            }
-        } else {
-            let (rtx, rrx) = mpsc::channel();
-            let _ = tx.send(ControlMsg::Disable(rtx));
-            let _ = rrx.recv();
+        let (rtx, rrx) = mpsc::channel();
+        let _ = tx.send(ControlMsg::Enable {
+            allow_sweep,
+            reply: rtx,
+        });
+        if let Ok((m, e, msg)) = rrx.recv() {
             let mut st = self.status.lock().unwrap();
-            st.enabled = false;
-            st.mutex_held = false;
-            st.event_held = false;
-            st.message = "Multi-Roblox is disabled".to_string();
+            st.enabled = true;
+            st.mutex_held = m;
+            st.event_held = e;
+            st.message = msg;
             return st.clone();
         }
         self.status.lock().unwrap().clone()
+    }
+
+    pub fn set_enabled(&self, enable: bool) -> MultiRobloxStatus {
+        if enable {
+            return self.enable_internal(true);
+        }
+        let tx = self.tx.lock().unwrap();
+        let (rtx, rrx) = mpsc::channel();
+        let _ = tx.send(ControlMsg::Disable(rtx));
+        let _ = rrx.recv();
+        let mut st = self.status.lock().unwrap();
+        st.enabled = false;
+        st.mutex_held = false;
+        st.event_held = false;
+        st.message = "Multi-Roblox is disabled".to_string();
+        st.clone()
+    }
+
+    /// Ensures that when Multi-Roblox is enabled, both blocker Mutexes are actively held
+    /// and `ROBLOX_singletonEvent` is not currently held as an Event by Roblox.
+    pub fn ensure_claimed(&self, allow_sweep: bool) -> MultiRobloxStatus {
+        let current = self.status.lock().unwrap().clone();
+        if !current.enabled {
+            return current;
+        }
+        if current.mutex_held && current.event_held && !is_roblox_singleton_event_active() {
+            return current;
+        }
+        self.enable_internal(allow_sweep)
+    }
+
+    /// Lightweight status refresh: if Multi-Roblox is enabled but previously couldn't claim
+    /// `ROBLOX_singletonEvent` (e.g. Roblox was running at startup and was later closed),
+    /// opportunistically claims the blocker Mutex without sweeping active processes.
+    pub fn refresh_status(&self) -> MultiRobloxStatus {
+        let current = self.status.lock().unwrap().clone();
+        if current.enabled
+            && (!current.event_held || !current.mutex_held)
+            && !is_roblox_singleton_event_active()
+        {
+            return self.enable_internal(false);
+        }
+        current
     }
 
     pub fn get_status(&self) -> MultiRobloxStatus {
@@ -155,7 +280,15 @@ impl MultiRobloxEngine {
     }
 
     pub fn sweep_singleton_handles(&self) -> Result<usize, String> {
-        close_roblox_singleton_handles()
+        let closed = close_roblox_singleton_handles()?;
+        let enabled = self.status.lock().unwrap().enabled;
+        if enabled {
+            if closed > 0 {
+                thread::sleep(Duration::from_millis(80));
+            }
+            let _ = self.ensure_claimed(false);
+        }
+        Ok(closed)
     }
 }
 
@@ -375,8 +508,10 @@ pub fn close_roblox_singleton_handles() -> Result<usize, String> {
                 );
                 if name_status.is_ok() {
                     if let Some(obj_name) = read_unicode_string_in_buf(&name_buf, name_ret) {
-                        if obj_name.ends_with("ROBLOX_singletonEvent")
-                            || obj_name.ends_with("ROBLOX_singletonMutex")
+                        if obj_name.ends_with("\\ROBLOX_singletonEvent")
+                            || obj_name == "ROBLOX_singletonEvent"
+                            || obj_name.ends_with("\\ROBLOX_singletonMutex")
+                            || obj_name == "ROBLOX_singletonMutex"
                         {
                             should_close_source = true;
                         }

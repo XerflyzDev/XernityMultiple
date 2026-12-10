@@ -398,10 +398,13 @@ export const App: React.FC = () => {
       const st = await api.toggleMultiRoblox(enabled);
       setMultiStatus(st);
       setSettings((s) => ({ ...s, multiRobloxEnabled: enabled }));
-      pushToast(
-        enabled ? "Multi-Roblox enabled" : "Multi-Roblox disabled",
-        enabled ? "success" : "info"
-      );
+      if (!enabled) {
+        pushToast("Multi-Roblox disabled", "info");
+      } else if (st.eventHeld) {
+        pushToast("Multi-Roblox enabled", "success");
+      } else {
+        pushToast(st.message, "error");
+      }
     } catch (err) {
       pushToast(String(err), "error");
     }
@@ -411,11 +414,15 @@ export const App: React.FC = () => {
     setSweeping(true);
     try {
       const closed = await api.sweepSingletonHandles();
+      const st = await api.getMultiRobloxStatus();
+      setMultiStatus(st);
       pushToast(
         closed > 0
           ? `Closed ${closed} singleton handle(s) on active Roblox clients.`
+          : st.enabled && !st.eventHeld
+          ? st.message
           : "No active singleton handles found to close.",
-        closed > 0 ? "success" : "info"
+        closed > 0 ? "success" : st.enabled && !st.eventHeld ? "error" : "info"
       );
     } catch (err) {
       pushToast(String(err), "error");
