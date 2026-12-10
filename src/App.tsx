@@ -1,0 +1,768 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { CheckCircle2, AlertTriangle, Info, X } from "lucide-react";
+import { api } from "./api";
+import type {
+  AccountPublic,
+  AppLockStatus,
+  AppSettings,
+  BulkImportProgress,
+  BulkImportResult,
+  GamePreset,
+  LaunchProgressEvent,
+  MonitorInfo,
+  MultiRobloxStatus,
+  PlaceInfo,
+  RobloxInstanceInfo,
+  WatchdogEvent,
+} from "./types";
+import { Sidebar, type NavTab } from "./components/Sidebar";
+import { AccountsView } from "./components/AccountsView";
+import { InstancesView } from "./components/InstancesView";
+import { ServersView } from "./components/ServersView";
+import { SettingsView } from "./components/SettingsView";
+import { LockScreen } from "./components/LockScreen";
+
+interface ToastItem {
+  id: number;
+  message: string;
+  tone: "info" | "success" | "error";
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  multiRobloxEnabled: true,
+  autoCloseSingletonHandles: true,
+  autoTagWindowTitle: true,
+  autoRejoinEnabled: false,
+  minimizeToTray: true,
+  globalHotkeysEnabled: true,
+  preferredMonitorIndex: 0,
+  launchDelayMs: 4000,
+  defaultGridCols: 0,
+  randomizeBrowserTracker: true,
+  lastPlaceId: "",
+  lastJobId: "",
+  lastPrivateServerLink: "",
+};
+
+export const App: React.FC = () => {
+  const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: true });
+  const [bootLoaded, setBootLoaded] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<NavTab>("accounts");
+  const [multiStatus, setMultiStatus] = useState<MultiRobloxStatus | null>(null);
+  const [accounts, setAccounts] = useState<AccountPublic[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [presets, setPresets] = useState<GamePreset[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [instances, setInstances] = useState<RobloxInstanceInfo[]>([]);
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [selectedMonitor, setSelectedMonitor] = useState<number>(0);
+
+  // Launcher fields
+  const [placeId, setPlaceId] = useState("");
+  const [jobId, setJobId] = useState("");
+  const [privateServerLink, setPrivateServerLink] = useState("");
+  const [launchDelayMs, setLaunchDelayMs] = useState(4000);
+  const [autoRejoinLaunch, setAutoRejoinLaunch] = useState(false);
+  const [placeInfo, setPlaceInfo] = useState<PlaceInfo | null>(null);
+  const [loadingPlaceInfo, setLoadingPlaceInfo] = useState(false);
+  const [resolvingShareLink, setResolvingShareLink] = useState(false);
+
+  // Operational state
+  const [refreshingAccounts, setRefreshingAccounts] = useState(false);
+  const [sweeping, setSweeping] = useState(false);
+  const [launching, setLaunching] = useState(false);
+  const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<BulkImportProgress | null>(null);
+  const [loginWindowOpen, setLoginWindowOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastCounter = useRef(0);
+
+  const pushToast = useCallback(
+    (message: string, tone: "info" | "success" | "error" = "info") => {
+      const id = ++toastCounter.current;
+      setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    []
+  );
+
+  const refreshInstances = useCallback(async () => {
+    try {
+      const list = await api.listRobloxInstances();
+      setInstances(list);
+    } catch {
+      // ignore polling errors
+    }
+  }, []);
+
+  const hydrateData = useCallback(async () => {
+    try {
+      const [st, accs, prs, sets, insts, mons, lockSt] = await Promise.all([
+        api.getMultiRobloxStatus(),
+        api.listAccounts(),
+        api.listPresets(),
+        api.getSettings(),
+        api.listRobloxInstances(),
+        api.listMonitors(),
+        api.getAppLockStatus(),
+      ]);
+      setAppLock(lockSt);
+      setMultiStatus(st);
+      setAccounts(accs);
+      setPresets(prs);
+      setSettings(sets);
+      setInstances(insts);
+      setMonitors(mons);
+      setSelectedMonitor(sets.preferredMonitorIndex ?? 0);
+      setPlaceId(sets.lastPlaceId || "");
+      setJobId(sets.lastJobId || "");
+      setPrivateServerLink(sets.lastPrivateServerLink || "");
+      setLaunchDelayMs(sets.launchDelayMs ?? 4000);
+      setAutoRejoinLaunch(sets.autoRejoinEnabled ?? false);
+    } catch (err) {
+      pushToast(`Initialization failed: ${err}`, "error");
+    } finally {
+      setBootLoaded(true);
+    }
+  }, [pushToast]);
+
+  useEffect(() => {
+    hydrateData();
+  }, [hydrateData]);
+
+  // Poll running Roblox instances every 2s
+  useEffect(() => {
+    const timer = setInterval(() => {
+      refreshInstances();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [refreshInstances]);
+
+  // Tauri event subscriptions
+  useEffect(() => {
+    const unsubs: (() => void)[] = [];
+    (async () => {
+      try {
+        unsubs.push(
+          await listen<LaunchProgressEvent>("launch-progress", (evt) => {
+            setLaunchProgress(evt.payload);
+          })
+        );
+        unsubs.push(
+          await listen<BulkImportProgress>("bulk-import-progress", (evt) => {
+            setBulkProgress(evt.payload);
+          })
+        );
+        unsubs.push(
+          await listen<WatchdogEvent>("watchdog-event", (evt) => {
+            const w = evt.payload;
+            if (w.status === "rejoining") {
+              pushToast(w.message, "info");
+            } else if (w.status === "rejoined") {
+              pushToast(w.message, "success");
+              refreshInstances();
+            } else if (w.status === "error") {
+              pushToast(w.message, "error");
+            } else if (w.status === "tagged") {
+              refreshInstances();
+            }
+          })
+        );
+        unsubs.push(
+          await listen<{ action: string; message: string }>("hotkey-triggered", (evt) => {
+            pushToast(evt.payload.message, "info");
+            refreshInstances();
+          })
+        );
+        unsubs.push(
+          await listen<AccountPublic>("login-captured", (evt) => {
+            setLoginWindowOpen(false);
+            const captured = evt.payload;
+            setAccounts((prev) => {
+              const exists = prev.some((a) => a.id === captured.id);
+              return exists
+                ? prev.map((a) => (a.id === captured.id ? captured : a))
+                : [...prev, captured];
+            });
+            pushToast(`Signed in and added @${captured.username}`, "success");
+          })
+        );
+        unsubs.push(
+          await listen("login-window-closed", () => {
+            setLoginWindowOpen(false);
+          })
+        );
+        unsubs.push(
+          await listen<{ message: string }>("login-error", (evt) => {
+            setLoginWindowOpen(false);
+            pushToast(evt.payload.message, "error");
+          })
+        );
+      } catch {
+        // ignore if not in Tauri runtime
+      }
+    })();
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [pushToast, refreshInstances]);
+
+  // Handlers
+  const handleUnlock = async (password: string) => {
+    await api.unlockApp(password);
+    setAppLock((prev) => ({ ...prev, unlocked: true }));
+  };
+
+  const handleLockNow = async () => {
+    try {
+      await api.lockAppNow();
+      setAppLock((prev) => ({ ...prev, unlocked: false }));
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleConfigureAppLock = async (
+    enable: boolean,
+    currentPassword?: string,
+    newPassword?: string
+  ) => {
+    try {
+      const next = await api.configureAppLock(enable, currentPassword, newPassword);
+      setAppLock(next);
+      pushToast(
+        next.enabled ? "Master Password enabled & saved" : "App Lock disabled",
+        "success"
+      );
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleToggleMulti = async (enabled: boolean) => {
+    try {
+      const st = await api.toggleMultiRoblox(enabled);
+      setMultiStatus(st);
+      setSettings((s) => ({ ...s, multiRobloxEnabled: enabled }));
+      pushToast(
+        enabled ? "Multi-Roblox enabled" : "Multi-Roblox disabled",
+        enabled ? "success" : "info"
+      );
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleSweepHandles = async () => {
+    setSweeping(true);
+    try {
+      const closed = await api.sweepSingletonHandles();
+      pushToast(
+        closed > 0
+          ? `Closed ${closed} singleton handle(s) on active Roblox clients.`
+          : "No active singleton handles found to close.",
+        closed > 0 ? "success" : "info"
+      );
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setSweeping(false);
+    }
+  };
+
+  const handleOpenBrowserLogin = async (group: string) => {
+    try {
+      setLoginWindowOpen(true);
+      await api.openBrowserLogin(group);
+      pushToast("Sign in to Roblox inside the popup window to import automatically.", "info");
+    } catch (err) {
+      setLoginWindowOpen(false);
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleAddCookie = async (cookie: string, group: string, notes: string) => {
+    try {
+      const added = await api.addAccountByCookie(cookie, group, notes);
+      setAccounts((prev) => {
+        const exists = prev.some((a) => a.id === added.id);
+        return exists
+          ? prev.map((a) => (a.id === added.id ? added : a))
+          : [...prev, added];
+      });
+      pushToast(`Verified and saved @${added.username}`, "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+      throw err;
+    }
+  };
+
+  const handleBulkImport = async (
+    rawText: string,
+    group: string
+  ): Promise<BulkImportResult> => {
+    setBulkProgress(null);
+    try {
+      const res = await api.bulkImportCookies(rawText, group);
+      const refreshed = await api.listAccounts();
+      setAccounts(refreshed);
+      pushToast(
+        `Bulk import done: +${res.added} added, ${res.updated} updated, ${res.failed} failed.`,
+        res.failed === 0 ? "success" : "info"
+      );
+      return res;
+    } catch (err) {
+      pushToast(String(err), "error");
+      throw err;
+    } finally {
+      setBulkProgress(null);
+    }
+  };
+
+  const handleExportBackup = async (password: string) => {
+    try {
+      const vaultJson = await api.exportEncryptedBackup(password);
+      const blob = new Blob([vaultJson], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `xernity-backup-${dateStr}.xvault`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      pushToast("Encrypted .xvault backup downloaded", "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleImportBackup = async (vaultJson: string, password: string) => {
+    try {
+      const summary = await api.importEncryptedBackup(vaultJson, password);
+      const [accs, prs] = await Promise.all([api.listAccounts(), api.listPresets()]);
+      setAccounts(accs);
+      setPresets(prs);
+      pushToast(
+        `Restored ${summary.accountsImported} account(s) and ${summary.presetsImported} preset(s).`,
+        "success"
+      );
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleUpdateMeta = async (id: string, group: string, notes: string) => {
+    try {
+      const updated = await api.updateAccountMeta(id, group, notes);
+      setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
+      pushToast(`Updated @${updated.username}`, "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleRemoveAccount = async (id: string) => {
+    try {
+      await api.removeAccount(id);
+      setAccounts((prev) => prev.filter((a) => a.id !== id));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+      pushToast("Account removed", "info");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleRefreshAccounts = async () => {
+    setRefreshingAccounts(true);
+    try {
+      const updated = await api.refreshAccountsStatus();
+      setAccounts(updated);
+      pushToast("Account cookies and live presence refreshed", "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setRefreshingAccounts(false);
+    }
+  };
+
+  const handleLookupPlace = async (overridePlace?: string) => {
+    const query = (overridePlace ?? placeId).trim();
+    if (!query) return;
+    setLoadingPlaceInfo(true);
+    try {
+      const info = await api.fetchPlaceInfo(query);
+      setPlaceInfo(info);
+    } catch (err) {
+      setPlaceInfo(null);
+      pushToast(String(err), "error");
+    } finally {
+      setLoadingPlaceInfo(false);
+    }
+  };
+
+  const handleResolveShareLink = async (url: string) => {
+    setResolvingShareLink(true);
+    try {
+      const resolved = await api.resolveShareLink(url);
+      setPlaceId(resolved.placeId);
+      const code = resolved.linkCode || resolved.accessCode || "";
+      if (code) {
+        setPrivateServerLink(
+          `https://www.roblox.com/games/${resolved.placeId}?privateServerLinkCode=${code}`
+        );
+      }
+      handleLookupPlace(resolved.placeId);
+      pushToast(`Resolved share link → Place ${resolved.placeId}`, "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setResolvingShareLink(false);
+    }
+  };
+
+  const handleLaunch = async (
+    overrideAccountIds?: string[],
+    overridePlace?: string,
+    overrideJob?: string
+  ) => {
+    const ids = overrideAccountIds ?? Array.from(selectedIds);
+    if (ids.length === 0) {
+      pushToast("Select at least one account first.", "error");
+      return;
+    }
+    const targetPlace = (overridePlace ?? placeId).trim();
+    const targetPriv = overridePlace ? "" : privateServerLink.trim();
+    const targetJob = (overrideJob ?? jobId).trim();
+
+    if (!targetPlace && !targetPriv) {
+      pushToast("Enter a Place ID, Roblox game URL, or Private Server / Share link.", "error");
+      return;
+    }
+
+    setLaunching(true);
+    setLaunchProgress(null);
+    try {
+      const res = await api.launchAccounts({
+        accountIds: ids,
+        placeId: targetPlace,
+        jobId: targetJob || null,
+        privateServerLink: targetPriv || null,
+        delayMs: launchDelayMs,
+        autoRejoin: autoRejoinLaunch,
+      });
+      const okCount = res.filter((r) => r.status === "launched").length;
+      const errCount = res.filter((r) => r.status === "error").length;
+      if (errCount === 0) {
+        pushToast(`Launched ${okCount} Roblox client(s) successfully.`, "success");
+      } else {
+        pushToast(
+          `Launched ${okCount}, failed ${errCount}. Check the progress bar for details.`,
+          "error"
+        );
+      }
+      refreshInstances();
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const handleSavePreset = async (name: string) => {
+    try {
+      const p = await api.savePreset({
+        name,
+        placeId: placeId.trim(),
+        jobId: jobId.trim() || null,
+        privateServerLink: privateServerLink.trim() || null,
+        iconUrl: placeInfo?.iconUrl || null,
+      });
+      setPresets((prev) => [...prev, p]);
+      pushToast(`Saved preset "${p.name}"`, "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleApplyPreset = (p: GamePreset) => {
+    setPlaceId(p.placeId);
+    setJobId(p.jobId || "");
+    setPrivateServerLink(p.privateServerLink || "");
+    setActiveTab("accounts");
+    handleLookupPlace(p.placeId);
+    pushToast(`Loaded preset "${p.name}"`, "info");
+  };
+
+  const handleRemovePreset = async (id: string) => {
+    try {
+      await api.removePreset(id);
+      setPresets((prev) => prev.filter((p) => p.id !== id));
+      pushToast("Preset deleted", "info");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleArrangeWindows = async (
+    mode: string,
+    customCols?: number,
+    monitorIndex?: number
+  ) => {
+    try {
+      const count = await api.arrangeRobloxWindows(
+        mode,
+        customCols,
+        monitorIndex ?? selectedMonitor
+      );
+      pushToast(`Arranged ${count} Roblox window(s).`, "success");
+      refreshInstances();
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleToggleAutoRejoinInstance = async (pid: number, enabled: boolean) => {
+    try {
+      await api.setInstanceAutoRejoin(pid, enabled);
+      pushToast(
+        enabled ? `Auto-Rejoin enabled for PID ${pid}` : `Auto-Rejoin disabled for PID ${pid}`,
+        enabled ? "success" : "info"
+      );
+      refreshInstances();
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    try {
+      const saved = await api.saveSettings(next);
+      setSettings(saved);
+      setLaunchDelayMs(saved.launchDelayMs);
+      setAutoRejoinLaunch(saved.autoRejoinEnabled);
+      setSelectedMonitor(saved.preferredMonitorIndex);
+      const st = await api.getMultiRobloxStatus();
+      setMultiStatus(st);
+      pushToast("Settings updated", "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  if (bootLoaded && appLock.enabled && !appLock.unlocked) {
+    return <LockScreen onUnlock={handleUnlock} />;
+  }
+
+  const totalMemoryMb = instances.reduce((sum, i) => sum + i.memoryMb, 0);
+  const rejoinCount = instances.filter((i) => i.autoRejoin).length;
+
+  return (
+    <div className="h-screen w-screen flex bg-[#0B0D12] text-[#E6EAF2] overflow-hidden">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        multiStatus={multiStatus}
+        onToggleMulti={handleToggleMulti}
+        onSweepHandles={handleSweepHandles}
+        accountCount={accounts.length}
+        selectedCount={selectedIds.size}
+        instanceCount={instances.length}
+        rejoinCount={rejoinCount}
+        totalMemoryMb={totalMemoryMb}
+        sweeping={sweeping}
+        appLockEnabled={appLock.enabled}
+        onLockNow={handleLockNow}
+      />
+
+      <main className="flex-1 min-w-0 h-full flex flex-col bg-[#0B0D12]">
+        {activeTab === "accounts" && (
+          <AccountsView
+            accounts={accounts}
+            selectedIds={selectedIds}
+            onToggleSelect={(id) =>
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                return next;
+              })
+            }
+            onSelectAll={(ids) => setSelectedIds(new Set(ids))}
+            onClearSelection={() => setSelectedIds(new Set())}
+            onOpenBrowserLogin={handleOpenBrowserLogin}
+            onAddCookie={handleAddCookie}
+            onBulkImport={handleBulkImport}
+            bulkProgress={bulkProgress}
+            onUpdateMeta={handleUpdateMeta}
+            onRemoveAccount={handleRemoveAccount}
+            onRefreshStatus={handleRefreshAccounts}
+            refreshing={refreshingAccounts}
+            placeId={placeId}
+            onPlaceIdChange={setPlaceId}
+            jobId={jobId}
+            onJobIdChange={setJobId}
+            privateServerLink={privateServerLink}
+            onPrivateServerLinkChange={setPrivateServerLink}
+            onResolveShareLink={handleResolveShareLink}
+            resolvingShareLink={resolvingShareLink}
+            launchDelayMs={launchDelayMs}
+            onLaunchDelayChange={setLaunchDelayMs}
+            autoRejoinLaunch={autoRejoinLaunch}
+            onAutoRejoinLaunchChange={setAutoRejoinLaunch}
+            placeInfo={placeInfo}
+            loadingPlaceInfo={loadingPlaceInfo}
+            onLookupPlace={() => handleLookupPlace()}
+            presets={presets}
+            onApplyPreset={handleApplyPreset}
+            onSaveCurrentPreset={handleSavePreset}
+            launching={launching}
+            launchProgress={launchProgress}
+            onLaunchSelected={(override) => handleLaunch(override)}
+            loginWindowOpen={loginWindowOpen}
+          />
+        )}
+
+        {activeTab === "instances" && (
+          <InstancesView
+            instances={instances}
+            monitors={monitors}
+            selectedMonitor={selectedMonitor}
+            onSelectMonitor={setSelectedMonitor}
+            onRefresh={async () => {
+              refreshInstances();
+              try {
+                setMonitors(await api.listMonitors());
+              } catch {
+                // ignore
+              }
+            }}
+            onArrange={handleArrangeWindows}
+            onToggleAutoRejoin={handleToggleAutoRejoinInstance}
+            onFocus={async (hwnd) => {
+              try {
+                await api.focusRobloxWindow(hwnd);
+              } catch (e) {
+                pushToast(String(e), "error");
+              }
+            }}
+            onMinimize={async (hwnd) => {
+              await api.minimizeRobloxWindow(hwnd);
+              refreshInstances();
+            }}
+            onRename={async (hwnd, title) => {
+              try {
+                await api.renameRobloxWindow(hwnd, title);
+                refreshInstances();
+              } catch (e) {
+                pushToast(String(e), "error");
+              }
+            }}
+            onCloseOne={async (pid) => {
+              try {
+                await api.closeRobloxInstance(pid);
+                pushToast(`Terminated PID ${pid}`, "info");
+                refreshInstances();
+              } catch (e) {
+                pushToast(String(e), "error");
+              }
+            }}
+            onMinimizeAll={async () => {
+              const n = await api.minimizeAllRobloxInstances();
+              pushToast(`Minimized ${n} window(s)`, "info");
+              refreshInstances();
+            }}
+            onCloseAll={async () => {
+              const n = await api.closeAllRobloxInstances();
+              pushToast(`Terminated ${n} Roblox process(es)`, "info");
+              refreshInstances();
+            }}
+          />
+        )}
+
+        {activeTab === "servers" && (
+          <ServersView
+            currentPlaceId={placeId}
+            selectedCount={selectedIds.size}
+            presets={presets}
+            onSelectServerJob={(pid, jid) => {
+              setPlaceId(pid);
+              setJobId(jid);
+              setPrivateServerLink("");
+              setActiveTab("accounts");
+              pushToast("Server Job ID applied to launcher", "success");
+            }}
+            onLaunchServerJob={(pid, jid) => {
+              setPlaceId(pid);
+              setJobId(jid);
+              setPrivateServerLink("");
+              setActiveTab("accounts");
+              handleLaunch(undefined, pid, jid);
+            }}
+            onApplyPreset={handleApplyPreset}
+            onRemovePreset={handleRemovePreset}
+            onToast={pushToast}
+          />
+        )}
+
+        {activeTab === "settings" && (
+          <SettingsView
+            settings={settings}
+            monitors={monitors}
+            appLock={appLock}
+            onSave={handleSaveSettings}
+            onConfigureAppLock={handleConfigureAppLock}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+          />
+        )}
+      </main>
+
+      {/* Toast Stack */}
+      <div className="fixed top-3.5 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`pointer-events-auto flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg border text-[12.5px] shadow-xl ${
+              t.tone === "success"
+                ? "bg-[#0E1E1A] border-emerald-500/40 text-emerald-100"
+                : t.tone === "error"
+                ? "bg-[#221116] border-rose-500/45 text-rose-100"
+                : "bg-[#121826] border-[#2C3750] text-[#E6EAF2]"
+            }`}
+          >
+            {t.tone === "success" && (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            )}
+            {t.tone === "error" && (
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            )}
+            {t.tone === "info" && (
+              <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+            )}
+            <span className="flex-1 leading-snug">{t.message}</span>
+            <button
+              type="button"
+              onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+              className="text-white/50 hover:text-white shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export default App;

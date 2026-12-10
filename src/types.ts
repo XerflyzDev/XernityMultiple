@@ -1,0 +1,154 @@
+export interface MultiRobloxStatus {
+  enabled: boolean;
+  mutexHeld: boolean;
+  eventHeld: boolean;
+  lastHandlesClosed: number;
+  message: string;
+}
+
+export interface AccountPublic {
+  id: string;
+  userId: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  group: string;
+  notes: string;
+  isValid: boolean;
+  presenceType: number | null;
+  lastLocation: string | null;
+  createdAt: string;
+  lastUsed: string | null;
+}
+
+export interface GamePreset {
+  id: string;
+  name: string;
+  placeId: string;
+  jobId: string | null;
+  privateServerLink: string | null;
+  iconUrl: string | null;
+}
+
+export interface AppSettings {
+  multiRobloxEnabled: boolean;
+  autoCloseSingletonHandles: boolean;
+  autoTagWindowTitle: boolean;
+  autoRejoinEnabled: boolean;
+  minimizeToTray: boolean;
+  globalHotkeysEnabled: boolean;
+  preferredMonitorIndex: number;
+  launchDelayMs: number;
+  defaultGridCols: number;
+  randomizeBrowserTracker: boolean;
+  lastPlaceId: string;
+  lastJobId: string;
+  lastPrivateServerLink: string;
+}
+
+export interface AppLockStatus {
+  enabled: boolean;
+  unlocked: boolean;
+}
+
+export interface PlaceInfo {
+  placeId: string;
+  universeId: number;
+  name: string;
+  creatorName: string;
+  playing: number;
+  maxPlayers: number;
+  iconUrl: string | null;
+}
+
+export interface ResolvedShareLink {
+  placeId: string;
+  linkCode: string | null;
+  accessCode: string | null;
+}
+
+export interface PublicServerItem {
+  id: string;
+  playing: number;
+  maxPlayers: number;
+  ping: number | null;
+  fps: number | null;
+}
+
+export interface ServerListPage {
+  servers: PublicServerItem[];
+  nextPageCursor: string | null;
+}
+
+export interface MonitorInfo {
+  index: number;
+  name: string;
+  isPrimary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface RobloxInstanceInfo {
+  pid: number;
+  hwnd: number;
+  title: string;
+  memoryMb: number;
+  uptimeSec: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isMinimized: boolean;
+  accountId: string | null;
+  username: string | null;
+  autoRejoin: boolean;
+  relaunchCount: number;
+}
+
+export interface LaunchProgressEvent {
+  accountId: string;
+  username: string;
+  index: number;
+  total: number;
+  status: "launching" | "launched" | "error";
+  message: string;
+}
+
+export interface WatchdogEvent {
+  accountId: string;
+  username: string;
+  placeId: string;
+  status: "tagged" | "rejoining" | "rejoined" | "error";
+  message: string;
+}
+
+export interface LaunchRequest {
+  accountIds: string[];
+  placeId: string;
+  jobId?: string | null;
+  privateServerLink?: string | null;
+  delayMs?: number | null;
+  autoRejoin?: boolean | null;
+}
+
+export interface BulkImportResult {
+  added: number;
+  updated: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface BulkImportProgress {
+  index: number;
+  total: number;
+  added: number;
+  updated: number;
+  failed: number;
+}
+
+export interface BackupImportSummary {
+  accountsImported: number;
+  presetsImported: number;
+}

@@ -1,0 +1,118 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AccountPublic,
+  AppLockStatus,
+  AppSettings,
+  BackupImportSummary,
+  BulkImportResult,
+  GamePreset,
+  LaunchProgressEvent,
+  LaunchRequest,
+  MonitorInfo,
+  MultiRobloxStatus,
+  PlaceInfo,
+  ResolvedShareLink,
+  RobloxInstanceInfo,
+  ServerListPage,
+} from "./types";
+
+export const api = {
+  // App Lock
+  getAppLockStatus: () => invoke<AppLockStatus>("get_app_lock_status"),
+  unlockApp: (password: string) => invoke<boolean>("unlock_app", { password }),
+  lockAppNow: () => invoke<void>("lock_app_now"),
+  configureAppLock: (
+    enable: boolean,
+    currentPassword?: string | null,
+    newPassword?: string | null
+  ) =>
+    invoke<AppLockStatus>("configure_app_lock", {
+      enable,
+      currentPassword: currentPassword || null,
+      newPassword: newPassword || null,
+    }),
+
+  // Multi-Roblox engine
+  getMultiRobloxStatus: () => invoke<MultiRobloxStatus>("get_multi_roblox_status"),
+  toggleMultiRoblox: (enabled: boolean) =>
+    invoke<MultiRobloxStatus>("toggle_multi_roblox", { enabled }),
+  sweepSingletonHandles: () => invoke<number>("sweep_singleton_handles"),
+
+  // Accounts
+  listAccounts: () => invoke<AccountPublic[]>("list_accounts"),
+  addAccountByCookie: (cookie: string, group?: string, notes?: string) =>
+    invoke<AccountPublic>("add_account_by_cookie", {
+      cookie,
+      group: group || null,
+      notes: notes || null,
+    }),
+  bulkImportCookies: (rawText: string, group?: string) =>
+    invoke<BulkImportResult>("bulk_import_cookies", {
+      rawText,
+      group: group || null,
+    }),
+  openBrowserLogin: (group?: string) =>
+    invoke<void>("open_browser_login", { group: group || null }),
+  updateAccountMeta: (id: string, group: string, notes: string) =>
+    invoke<AccountPublic>("update_account_meta", { id, group, notes }),
+  removeAccount: (id: string) => invoke<void>("remove_account", { id }),
+  refreshAccountsStatus: () => invoke<AccountPublic[]>("refresh_accounts_status"),
+
+  // Backup / Restore
+  exportEncryptedBackup: (password: string) =>
+    invoke<string>("export_encrypted_backup", { password }),
+  importEncryptedBackup: (vaultJson: string, password: string) =>
+    invoke<BackupImportSummary>("import_encrypted_backup", { vaultJson, password }),
+
+  // Game & Launcher
+  fetchPlaceInfo: (placeId: string) => invoke<PlaceInfo>("fetch_place_info", { placeId }),
+  fetchPublicServers: (placeId: string, cursor?: string | null) =>
+    invoke<ServerListPage>("fetch_public_servers", { placeId, cursor: cursor || null }),
+  resolveShareLink: (url: string) => invoke<ResolvedShareLink>("resolve_share_link", { url }),
+  launchAccounts: (req: LaunchRequest) =>
+    invoke<LaunchProgressEvent[]>("launch_accounts", { req }),
+
+  // Settings & Presets
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) =>
+    invoke<AppSettings>("save_settings", { settings }),
+  listPresets: () => invoke<GamePreset[]>("list_presets"),
+  savePreset: (payload: {
+    name: string;
+    placeId: string;
+    jobId?: string | null;
+    privateServerLink?: string | null;
+    iconUrl?: string | null;
+  }) =>
+    invoke<GamePreset>("save_preset", {
+      name: payload.name,
+      placeId: payload.placeId,
+      jobId: payload.jobId || null,
+      privateServerLink: payload.privateServerLink || null,
+      iconUrl: payload.iconUrl || null,
+    }),
+  removePreset: (id: string) => invoke<void>("remove_preset", { id }),
+
+  // Window, Monitor & Watchdog Manager
+  listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),
+  listRobloxInstances: () => invoke<RobloxInstanceInfo[]>("list_roblox_instances"),
+  setInstanceAutoRejoin: (pid: number, enabled: boolean) =>
+    invoke<boolean>("set_instance_auto_rejoin", { pid, enabled }),
+  focusRobloxWindow: (hwnd: number) => invoke<void>("focus_roblox_window", { hwnd }),
+  minimizeRobloxWindow: (hwnd: number) => invoke<void>("minimize_roblox_window", { hwnd }),
+  renameRobloxWindow: (hwnd: number, title: string) =>
+    invoke<void>("rename_roblox_window", { hwnd, title }),
+  closeRobloxInstance: (pid: number) => invoke<void>("close_roblox_instance", { pid }),
+  closeAllRobloxInstances: () => invoke<number>("close_all_roblox_instances"),
+  minimizeAllRobloxInstances: () => invoke<number>("minimize_all_roblox_instances"),
+  arrangeRobloxWindows: (
+    mode: string,
+    customCols?: number,
+    monitorIndex?: number
+  ) =>
+    invoke<number>("arrange_roblox_windows", {
+      mode,
+      customCols: customCols || null,
+      monitorIndex: monitorIndex ?? null,
+    }),
+};
