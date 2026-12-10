@@ -11,13 +11,14 @@ import {
   Wifi,
   Gauge,
 } from "lucide-react";
-import type { GamePreset, PublicServerItem } from "../types";
+import type { GamePreset, PublicServerItem, RecentPlace } from "../types";
 import { api } from "../api";
 
 interface ServersViewProps {
   currentPlaceId: string;
   selectedCount: number;
   presets: GamePreset[];
+  recentPlaces: RecentPlace[];
   onSelectServerJob: (placeId: string, jobId: string) => void;
   onLaunchServerJob: (placeId: string, jobId: string) => void;
   onApplyPreset: (preset: GamePreset) => void;
@@ -29,6 +30,7 @@ export const ServersView: React.FC<ServersViewProps> = ({
   currentPlaceId,
   selectedCount,
   presets,
+  recentPlaces,
   onSelectServerJob,
   onLaunchServerJob,
   onApplyPreset,
@@ -45,15 +47,17 @@ export const ServersView: React.FC<ServersViewProps> = ({
   const loadServers = async (
     append = false,
     overrideSort?: "Asc" | "Desc",
-    overrideExcludeFull?: boolean
+    overrideExcludeFull?: boolean,
+    overridePlaceId?: string
   ) => {
-    if (!placeInput.trim()) return;
+    const effectivePlace = (overridePlaceId ?? placeInput).trim();
+    if (!effectivePlace) return;
     const effectiveSort = overrideSort ?? sortOrder;
     const effectiveExclude = overrideExcludeFull ?? excludeFull;
     setLoading(true);
     try {
       const page = await api.fetchPublicServers(
-        placeInput.trim(),
+        effectivePlace,
         append ? nextCursor : null,
         effectiveSort,
         effectiveExclude
@@ -77,13 +81,37 @@ export const ServersView: React.FC<ServersViewProps> = ({
           Servers & Presets
         </h1>
         <div className="flex items-center gap-2">
+          {recentPlaces.length > 0 && (
+            <select
+              value=""
+              onChange={(e) => {
+                const pid = e.target.value;
+                if (!pid) return;
+                setPlaceInput(pid);
+                setNextCursor(null);
+                loadServers(false, sortOrder, excludeFull, pid);
+              }}
+              className="h-8 max-w-[190px] px-2.5 rounded-md bg-card border border-input text-[12px] text-foreground"
+              title="Pick a remembered map to browse its public servers"
+            >
+              <option value="" disabled>
+                Recent Maps ({recentPlaces.length})
+              </option>
+              {recentPlaces.map((rp) => (
+                <option key={rp.placeId} value={rp.placeId}>
+                  {rp.pinned ? "★ " : ""}
+                  {rp.name} ({rp.placeId})
+                </option>
+              ))}
+            </select>
+          )}
           <input
             type="text"
             value={placeInput}
             onChange={(e) => setPlaceInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && loadServers(false)}
             placeholder="Place ID or Game URL"
-            className="w-56 h-8 px-2.5 rounded-md bg-card border border-input font-mono text-[12.5px] text-foreground placeholder:text-muted-foreground"
+            className="w-52 h-8 px-2.5 rounded-md bg-card border border-input font-mono text-[12.5px] text-foreground placeholder:text-muted-foreground"
           />
           <select
             value={sortOrder}

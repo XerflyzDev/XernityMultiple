@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use storage::{AccountPublic, AppDataStore, AppSettings, GamePreset, StoredAccount};
+use storage::{AccountPublic, AppDataStore, AppSettings, GamePreset, RecentPlace, StoredAccount};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
@@ -805,6 +805,7 @@ fn open_external_url(url: String, state: State<'_, AppState>) -> Result<(), Stri
 #[tauri::command]
 async fn fetch_place_info(
     place_id: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<PlaceInfo, String> {
     require_unlocked(&state)?;
@@ -812,6 +813,20 @@ async fn fetch_place_info(
     state
         .discord_rpc
         .set_current_game(Some(info.name.clone()), info.icon_url.clone());
+    let recent_snapshot = {
+        let mut store = state.store.lock().unwrap();
+        store.record_recent_place(
+            &info.place_id,
+            Some(info.name.clone()),
+            info.icon_url.clone(),
+            None,
+            None,
+            false,
+        );
+        let _ = storage::save_store(&store);
+        store.recent_places.clone()
+    };
+    let _ = app.emit("recent-places-updated", &recent_snapshot);
     Ok(info)
 }
 
@@ -938,6 +953,55 @@ async fn launch_accounts(
         req.job_id.as_deref(),
         priv_input.as_deref(),
     )?;
+
+    let (recent_snapshot, needs_enrichment) = {
+        let mut store = state.store.lock().unwrap();
+        store.record_recent_place(
+            &target.place_id,
+            None,
+            None,
+            req.job_id.clone(),
+            req.private_server_link.clone(),
+            true,
+        );
+        let _ = storage::save_store(&store);
+        let generic_name = format!("Place {}", target.place_id);
+        let needs = store
+            .recent_places
+            .iter()
+            .find(|r| r.place_id == target.place_id)
+            .map(|r| r.name == generic_name || r.icon_url.is_none())
+            .unwrap_or(false);
+        (store.recent_places.clone(), needs)
+    };
+    let _ = app.emit("recent-places-updated", &recent_snapshot);
+
+    if needs_enrichment {
+        let app_bg = app.clone();
+        let place_id_bg = target.place_id.clone();
+        tokio::spawn(async move {
+            if let Ok(info) = roblox_api::get_place_info(&place_id_bg).await {
+                let app_state = app_bg.state::<AppState>();
+                app_state
+                    .discord_rpc
+                    .set_current_game(Some(info.name.clone()), info.icon_url.clone());
+                let updated_list = {
+                    let mut store = app_state.store.lock().unwrap();
+                    store.record_recent_place(
+                        &info.place_id,
+                        Some(info.name),
+                        info.icon_url,
+                        None,
+                        None,
+                        false,
+                    );
+                    let _ = storage::save_store(&store);
+                    store.recent_places.clone()
+                };
+                let _ = app_bg.emit("recent-places-updated", &updated_list);
+            }
+        });
+    }
 
     let total = selected.len();
     let mut results = Vec::new();
@@ -1116,6 +1180,52 @@ fn remove_preset(id: String, state: State<'_, AppState>) -> Result<(), String> {
     let mut store = state.store.lock().unwrap();
     store.presets.retain(|p| p.id != id);
     storage::save_store(&store)
+}
+
+// ─── Recent Places History Commands ──────────────────────────────────────────
+
+#[tauri::command]
+fn list_recent_places(state: State<'_, AppState>) -> Result<Vec<RecentPlace>, String> {
+    require_unlocked(&state)?;
+    Ok(state.store.lock().unwrap().recent_places.clone())
+}
+
+#[tauri::command]
+fn toggle_pin_recent_place(
+    place_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<RecentPlace>, String> {
+    require_unlocked(&state)?;
+    let pid = place_id.trim();
+    let mut store = state.store.lock().unwrap();
+    if let Some(entry) = store.recent_places.iter_mut().find(|r| r.place_id == pid) {
+        entry.pinned = !entry.pinned;
+        store.sort_recent_places();
+        storage::save_store(&store)?;
+    }
+    Ok(store.recent_places.clone())
+}
+
+#[tauri::command]
+fn remove_recent_place(
+    place_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<RecentPlace>, String> {
+    require_unlocked(&state)?;
+    let pid = place_id.trim();
+    let mut store = state.store.lock().unwrap();
+    store.recent_places.retain(|r| r.place_id != pid);
+    storage::save_store(&store)?;
+    Ok(store.recent_places.clone())
+}
+
+#[tauri::command]
+fn clear_recent_places(state: State<'_, AppState>) -> Result<Vec<RecentPlace>, String> {
+    require_unlocked(&state)?;
+    let mut store = state.store.lock().unwrap();
+    store.recent_places.retain(|r| r.pinned);
+    storage::save_store(&store)?;
+    Ok(store.recent_places.clone())
 }
 
 // ─── Window, Monitor & Watchdog Commands ─────────────────────────────────────
@@ -1473,6 +1583,10 @@ pub fn run() {
             list_presets,
             save_preset,
             remove_preset,
+            list_recent_places,
+            toggle_pin_recent_place,
+            remove_recent_place,
+            clear_recent_places,
             list_monitors,
             list_roblox_instances,
             set_instance_auto_rejoin,

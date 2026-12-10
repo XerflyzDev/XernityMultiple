@@ -29,6 +29,17 @@ export interface GamePreset {
   iconUrl: string | null;
 }
 
+export interface RecentPlace {
+  placeId: string;
+  name: string;
+  iconUrl: string | null;
+  lastJobId: string | null;
+  lastPrivateServerLink: string | null;
+  pinned: boolean;
+  launchCount: number;
+  lastUsed: string;
+}
+
 export interface AppSettings {
   multiRobloxEnabled: boolean;
   autoCloseSingletonHandles: boolean;

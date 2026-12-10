@@ -14,6 +14,7 @@ import type {
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
+  RecentPlace,
   RobloxInstallStatus,
   RobloxInstanceInfo,
   UpdateCheckResult,
@@ -68,7 +69,7 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.0");
+  const [appVersion, setAppVersion] = useState("1.5.1");
   const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -83,6 +84,7 @@ export const App: React.FC = () => {
   const [accounts, setAccounts] = useState<AccountPublic[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [presets, setPresets] = useState<GamePreset[]>([]);
+  const [recentPlaces, setRecentPlaces] = useState<RecentPlace[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [instances, setInstances] = useState<RobloxInstanceInfo[]>([]);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
@@ -150,10 +152,11 @@ export const App: React.FC = () => {
 
   const hydrateData = useCallback(async () => {
     try {
-      const [st, accs, prs, sets, insts, mons, rpcSt] = await Promise.all([
+      const [st, accs, prs, recents, sets, insts, mons, rpcSt] = await Promise.all([
         api.getMultiRobloxStatus(),
         api.listAccounts(),
         api.listPresets(),
+        api.listRecentPlaces(),
         api.getSettings(),
         api.listRobloxInstances(),
         api.listMonitors(),
@@ -163,6 +166,7 @@ export const App: React.FC = () => {
       setDiscordStatus(rpcSt);
       setAccounts(accs);
       setPresets(prs);
+      setRecentPlaces(recents);
       setSettings(sets);
       setInstances(insts);
       setMonitors(mons);
@@ -200,7 +204,7 @@ export const App: React.FC = () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.5.0"),
+          api.getAppVersion().catch(() => "1.5.1"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);
@@ -342,6 +346,9 @@ export const App: React.FC = () => {
         await register<{ message: string }>("login-error", (evt) => {
           setLoginWindowOpen(false);
           pushToast(evt.payload.message, "error");
+        });
+        await register<RecentPlace[]>("recent-places-updated", (evt) => {
+          setRecentPlaces(evt.payload);
         });
       } catch {
         // ignore if not in Tauri runtime
@@ -545,11 +552,66 @@ export const App: React.FC = () => {
     try {
       const info = await api.fetchPlaceInfo(query);
       setPlaceInfo(info);
+      api
+        .listRecentPlaces()
+        .then(setRecentPlaces)
+        .catch(() => {
+          // ignore secondary refresh errors
+        });
     } catch (err) {
       setPlaceInfo(null);
       pushToast(String(err), "error");
     } finally {
       setLoadingPlaceInfo(false);
+    }
+  };
+
+  const handleSelectRecentPlace = (rp: RecentPlace) => {
+    setPlaceId(rp.placeId);
+    setJobId(rp.lastJobId || "");
+    setPrivateServerLink(rp.lastPrivateServerLink || "");
+    const isGenericName = rp.name === `Place ${rp.placeId}`;
+    if (!isGenericName && rp.name.trim()) {
+      setPlaceInfo({
+        placeId: rp.placeId,
+        universeId: 0,
+        name: rp.name,
+        creatorName: "",
+        playing: 0,
+        maxPlayers: 0,
+        iconUrl: rp.iconUrl,
+      });
+    } else {
+      handleLookupPlace(rp.placeId);
+    }
+    pushToast(`Selected ${rp.name}`, "info");
+  };
+
+  const handleTogglePinRecentPlace = async (targetPlaceId: string) => {
+    try {
+      const next = await api.togglePinRecentPlace(targetPlaceId);
+      setRecentPlaces(next);
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleRemoveRecentPlace = async (targetPlaceId: string) => {
+    try {
+      const next = await api.removeRecentPlace(targetPlaceId);
+      setRecentPlaces(next);
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleClearRecentPlaces = async () => {
+    try {
+      const next = await api.clearRecentPlaces();
+      setRecentPlaces(next);
+      pushToast("Cleared unpinned recent maps", "info");
+    } catch (err) {
+      pushToast(String(err), "error");
     }
   };
 
@@ -862,6 +924,11 @@ export const App: React.FC = () => {
             presets={presets}
             onApplyPreset={handleApplyPreset}
             onSaveCurrentPreset={handleSavePreset}
+            recentPlaces={recentPlaces}
+            onSelectRecentPlace={handleSelectRecentPlace}
+            onTogglePinRecentPlace={handleTogglePinRecentPlace}
+            onRemoveRecentPlace={handleRemoveRecentPlace}
+            onClearRecentPlaces={handleClearRecentPlaces}
             launching={launching}
             cancellingLaunch={cancellingLaunch}
             launchProgress={launchProgress}
@@ -935,6 +1002,7 @@ export const App: React.FC = () => {
             currentPlaceId={placeId}
             selectedCount={selectedIds.size}
             presets={presets}
+            recentPlaces={recentPlaces}
             onSelectServerJob={(pid, jid) => {
               setPlaceId(pid);
               setJobId(jid);

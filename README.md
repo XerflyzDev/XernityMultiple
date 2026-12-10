@@ -4,8 +4,11 @@ A lightweight, native Windows **Roblox Multi-Instance & Account Manager** built 
 
 > Clean & safe by design: XernityMultiple does **not** modify FastFlags (`ClientAppSettings.json`) or inject into Roblox client memory.
 
-## Features (v1.5.0)
+## Features (v1.5.1)
 
+- **Automatic Place ID History & Quick Map Picker**
+  - Automatically remembers every looked-up or launched Place ID (game name, icon, launch count, and last Job ID / Private Server link) with background metadata enrichment.
+  - Switch between previously played maps in **1 click** via the Launch Bar quick-pick chips, searchable **All Maps** popover (with pin/unpin, delete, and Clear Unpinned), or the **Recent Maps** selector in the Public Server Browser.
 - **Force Update Policy & 1-Click Verified Self-Updater**
   - **1-Click In-App Updater**: Click the Sidebar `Update vX.Y.Z` button (or **Update Now** on a forced update screen) to download `XernityMultiple.exe` directly from GitHub Releases with live progress, constant-time **SHA-256 verification** (`subtle::ConstantTimeEq`) against `SHA256SUMS.txt`, atomic zero-script Windows `.exe` self-replacement, and automatic clean restart + `.old` cleanup.
   - **Strict URL & Redirect Guard**: Refuses any policy, download, or checksum URL outside `https://github.com/XerflyzDev/XernityMultiple/releases/` and enforces HTTPS-only GitHub redirects.

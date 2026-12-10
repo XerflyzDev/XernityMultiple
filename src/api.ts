@@ -12,6 +12,7 @@ import type {
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
+  RecentPlace,
   ReleaseUpdateInfo,
   ResolvedShareLink,
   RobloxInstallStatus,
@@ -120,6 +121,14 @@ export const api = {
       iconUrl: payload.iconUrl || null,
     }),
   removePreset: (id: string) => invoke<void>("remove_preset", { id }),
+
+  // Recent Places History
+  listRecentPlaces: () => invoke<RecentPlace[]>("list_recent_places"),
+  togglePinRecentPlace: (placeId: string) =>
+    invoke<RecentPlace[]>("toggle_pin_recent_place", { placeId }),
+  removeRecentPlace: (placeId: string) =>
+    invoke<RecentPlace[]>("remove_recent_place", { placeId }),
+  clearRecentPlaces: () => invoke<RecentPlace[]>("clear_recent_places"),
 
   // Window, Monitor & Watchdog Manager
   listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),

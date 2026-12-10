@@ -71,6 +71,19 @@ pub struct GamePreset {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentPlace {
+    pub place_id: String,
+    pub name: String,
+    pub icon_url: Option<String>,
+    pub last_job_id: Option<String>,
+    pub last_private_server_link: Option<String>,
+    pub pinned: bool,
+    pub launch_count: u32,
+    pub last_used: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub multi_roblox_enabled: bool,
@@ -118,6 +131,8 @@ pub struct AppLockConfig {
 pub struct AppDataStore {
     pub accounts: Vec<StoredAccount>,
     pub presets: Vec<GamePreset>,
+    #[serde(default)]
+    pub recent_places: Vec<RecentPlace>,
     pub settings: AppSettings,
     pub app_lock: AppLockConfig,
 }
@@ -175,6 +190,83 @@ impl AppDataStore {
         let pub_acc = AccountPublic::from(&new_acc);
         self.accounts.push(new_acc);
         (pub_acc, false)
+    }
+
+    pub fn sort_recent_places(&mut self) {
+        self.recent_places
+            .sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.last_used.cmp(&a.last_used)));
+    }
+
+    pub fn record_recent_place(
+        &mut self,
+        place_id: &str,
+        name: Option<String>,
+        icon_url: Option<String>,
+        job_id: Option<String>,
+        private_server_link: Option<String>,
+        increment_launch: bool,
+    ) {
+        let pid = place_id.trim();
+        if pid.is_empty() {
+            return;
+        }
+
+        let clean_name = name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let clean_icon = roblox_api::sanitize_asset_url(icon_url);
+        let clean_job_id = job_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let clean_priv = private_server_link
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let now = Utc::now();
+
+        if let Some(existing) = self.recent_places.iter_mut().find(|r| r.place_id == pid) {
+            if let Some(n) = clean_name {
+                existing.name = n;
+            }
+            if let Some(icon) = clean_icon {
+                existing.icon_url = Some(icon);
+            }
+            if increment_launch {
+                existing.last_job_id = clean_job_id;
+                existing.last_private_server_link = clean_priv;
+                existing.launch_count = existing.launch_count.saturating_add(1);
+            } else {
+                if clean_job_id.is_some() {
+                    existing.last_job_id = clean_job_id;
+                }
+                if clean_priv.is_some() {
+                    existing.last_private_server_link = clean_priv;
+                }
+            }
+            existing.last_used = now;
+        } else {
+            self.recent_places.push(RecentPlace {
+                place_id: pid.to_string(),
+                name: clean_name.unwrap_or_else(|| format!("Place {}", pid)),
+                icon_url: clean_icon,
+                last_job_id: clean_job_id,
+                last_private_server_link: clean_priv,
+                pinned: false,
+                launch_count: if increment_launch { 1 } else { 0 },
+                last_used: now,
+            });
+        }
+
+        self.sort_recent_places();
+
+        let mut non_pinned_seen = 0usize;
+        self.recent_places.retain(|entry| {
+            if entry.pinned {
+                true
+            } else {
+                non_pinned_seen += 1;
+                non_pinned_seen <= 30
+            }
+        });
     }
 }
 

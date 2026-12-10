@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Globe,
   KeyRound,
@@ -21,6 +21,10 @@ import {
   RotateCcw,
   Sparkles,
   Ban,
+  History,
+  Star,
+  ChevronDown,
+  Gamepad2,
 } from "lucide-react";
 import type {
   AccountPublic,
@@ -29,6 +33,7 @@ import type {
   GamePreset,
   LaunchProgressEvent,
   PlaceInfo,
+  RecentPlace,
   RobloxInstallStatus,
   RobloxInstanceInfo,
 } from "../types";
@@ -70,6 +75,11 @@ interface AccountsViewProps {
   presets: GamePreset[];
   onApplyPreset: (p: GamePreset) => void;
   onSaveCurrentPreset: (name: string) => Promise<void>;
+  recentPlaces: RecentPlace[];
+  onSelectRecentPlace: (rp: RecentPlace) => void;
+  onTogglePinRecentPlace: (placeId: string) => Promise<void>;
+  onRemoveRecentPlace: (placeId: string) => Promise<void>;
+  onClearRecentPlaces: () => Promise<void>;
   launching: boolean;
   cancellingLaunch: boolean;
   launchProgress: LaunchProgressEvent | null;
@@ -162,6 +172,11 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   presets,
   onApplyPreset,
   onSaveCurrentPreset,
+  recentPlaces,
+  onSelectRecentPlace,
+  onTogglePinRecentPlace,
+  onRemoveRecentPlace,
+  onClearRecentPlaces,
   launching,
   cancellingLaunch,
   launchProgress,
@@ -198,6 +213,45 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   // Save Preset inline popover
   const [savingPresetMode, setSavingPresetMode] = useState(false);
   const [presetName, setPresetName] = useState("");
+
+  // Recent Maps searchable popover
+  const [mapsPopoverOpen, setMapsPopoverOpen] = useState(false);
+  const [mapsSearch, setMapsSearch] = useState("");
+  const mapsPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mapsPopoverOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (mapsPopoverRef.current && !mapsPopoverRef.current.contains(e.target as Node)) {
+        setMapsPopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMapsPopoverOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [mapsPopoverOpen]);
+
+  const filteredRecentPlaces = useMemo(() => {
+    const q = mapsSearch.trim().toLowerCase();
+    if (!q) return recentPlaces;
+    return recentPlaces.filter(
+      (rp) =>
+        rp.name.toLowerCase().includes(q) || rp.placeId.toLowerCase().includes(q)
+    );
+  }, [recentPlaces, mapsSearch]);
+
+  const hasUnpinnedRecent = useMemo(
+    () => recentPlaces.some((rp) => !rp.pinned),
+    [recentPlaces]
+  );
 
   const isShareUrl =
     privateServerLink.toLowerCase().includes("roblox.com/share") ||
@@ -709,10 +763,16 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     {placeInfo.name}
                   </div>
                   <div className="text-[11px] text-muted-foreground">
-                    by {placeInfo.creatorName} ·{" "}
-                    <span className="font-mono tabular-nums text-emerald-500">
-                      {placeInfo.playing.toLocaleString()} playing
-                    </span>
+                    {placeInfo.creatorName ? (
+                      <>
+                        by {placeInfo.creatorName} ·{" "}
+                        <span className="font-mono tabular-nums text-emerald-500">
+                          {placeInfo.playing.toLocaleString()} playing
+                        </span>
+                      </>
+                    ) : (
+                      <span className="font-mono tabular-nums">Place {placeInfo.placeId}</span>
+                    )}
                   </div>
                 </div>
               </>
@@ -805,6 +865,232 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Quick-Pick Recent Maps Strip */}
+        {recentPlaces.length > 0 && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto pb-0.5">
+              <span
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground shrink-0 mr-0.5"
+                title="Automatically remembered Place IDs"
+              >
+                <History className="w-3 h-3" />
+                Recent
+              </span>
+              {recentPlaces.slice(0, 6).map((rp) => {
+                const isActive = placeId.trim() === rp.placeId;
+                return (
+                  <button
+                    key={rp.placeId}
+                    type="button"
+                    onClick={() => onSelectRecentPlace(rp)}
+                    title={`${rp.name} (Place ${rp.placeId})${
+                      rp.launchCount > 0 ? ` · ${rp.launchCount} launches` : ""
+                    }${rp.lastPrivateServerLink ? " · Private Server saved" : ""}${
+                      rp.lastJobId ? " · Job ID saved" : ""
+                    }`}
+                    className={`h-7 px-2 rounded-md border text-[11.5px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors max-w-[175px] ${
+                      isActive
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-card hover:bg-secondary text-foreground border-border"
+                    }`}
+                  >
+                    {rp.iconUrl ? (
+                      <img
+                        src={rp.iconUrl}
+                        alt={rp.name}
+                        className="w-4 h-4 rounded-sm object-cover shrink-0 bg-muted"
+                      />
+                    ) : (
+                      <Gamepad2 className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                    )}
+                    <span className="truncate">{rp.name}</span>
+                    {rp.pinned && (
+                      <Star
+                        className={`w-2.5 h-2.5 shrink-0 fill-current ${
+                          isActive ? "text-primary-foreground" : "text-amber-500"
+                        }`}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="relative shrink-0" ref={mapsPopoverRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setMapsSearch("");
+                  setMapsPopoverOpen((open) => !open);
+                }}
+                className={`h-7 px-2.5 rounded-md border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors ${
+                  mapsPopoverOpen
+                    ? "bg-secondary border-ring text-foreground"
+                    : "bg-card hover:bg-secondary border-border text-foreground"
+                }`}
+                title="Browse, search, pin, or manage all remembered maps"
+              >
+                All Maps ({recentPlaces.length})
+                <ChevronDown
+                  className={`w-3 h-3 text-muted-foreground transition-transform ${
+                    mapsPopoverOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {mapsPopoverOpen && (
+                <div className="absolute bottom-full right-0 mb-2 w-[390px] z-40 rounded-lg bg-card border border-border shadow-2xl overflow-hidden">
+                  <div className="px-3 py-2.5 border-b border-border bg-surface-subtle flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
+                      <History className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span>Map History ({recentPlaces.length})</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!hasUnpinnedRecent}
+                        onClick={onClearRecentPlaces}
+                        className="h-6 px-2 rounded bg-secondary hover:bg-accent border border-border text-[11px] font-medium text-secondary-foreground disabled:opacity-40 transition-colors"
+                        title="Remove all unpinned maps from history"
+                      >
+                        Clear Unpinned
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMapsPopoverOpen(false)}
+                        className="h-6 w-6 rounded hover:bg-secondary text-muted-foreground hover:text-foreground inline-flex items-center justify-center"
+                        title="Close"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-2 border-b border-border bg-background/60">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={mapsSearch}
+                        onChange={(e) => setMapsSearch(e.target.value)}
+                        placeholder="Search by game name or Place ID..."
+                        autoFocus
+                        className="w-full h-8 pl-8 pr-2.5 rounded-md bg-background border border-input text-[12px] text-foreground placeholder:text-muted-foreground"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto divide-y divide-border">
+                    {filteredRecentPlaces.length === 0 ? (
+                      <div className="py-6 px-4 text-center text-[12px] text-muted-foreground">
+                        No maps match "{mapsSearch}".
+                      </div>
+                    ) : (
+                      filteredRecentPlaces.map((rp) => {
+                        const isActive = placeId.trim() === rp.placeId;
+                        return (
+                          <div
+                            key={rp.placeId}
+                            onClick={() => {
+                              onSelectRecentPlace(rp);
+                              setMapsPopoverOpen(false);
+                            }}
+                            className={`px-3 py-2 flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
+                              isActive
+                                ? "bg-secondary/80 hover:bg-secondary"
+                                : "hover:bg-muted/50"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              {rp.iconUrl ? (
+                                <img
+                                  src={rp.iconUrl}
+                                  alt={rp.name}
+                                  className="w-8 h-8 rounded-md bg-muted border border-border object-cover shrink-0"
+                                />
+                              ) : (
+                                <div className="w-8 h-8 rounded-md bg-secondary border border-border flex items-center justify-center text-muted-foreground shrink-0">
+                                  <Gamepad2 className="w-4 h-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[12.5px] font-medium text-foreground truncate">
+                                    {rp.name}
+                                  </span>
+                                  {isActive && (
+                                    <span className="px-1.5 py-0.5 rounded bg-primary text-primary-foreground text-[9.5px] font-medium leading-none shrink-0">
+                                      Active
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 mt-0.5 text-[11px] text-muted-foreground">
+                                  <span className="font-mono tabular-nums truncate">
+                                    {rp.placeId}
+                                  </span>
+                                  <span className="font-mono tabular-nums text-[10.5px] px-1 py-px rounded bg-muted border border-border text-foreground/80 shrink-0">
+                                    ×{rp.launchCount}
+                                  </span>
+                                  {rp.lastPrivateServerLink && (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 text-[10.5px] text-emerald-500 shrink-0"
+                                      title="Private Server link saved"
+                                    >
+                                      <Link2 className="w-2.5 h-2.5" />
+                                      PS
+                                    </span>
+                                  )}
+                                  {rp.lastJobId && (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 text-[10.5px] text-muted-foreground shrink-0"
+                                      title={`Saved Job ID: ${rp.lastJobId}`}
+                                    >
+                                      <Hash className="w-2.5 h-2.5" />
+                                      Job
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div
+                              className="flex items-center gap-1 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onTogglePinRecentPlace(rp.placeId)}
+                                className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                                  rp.pinned
+                                    ? "bg-amber-500/15 text-amber-500 hover:bg-amber-500/25"
+                                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                                }`}
+                                title={rp.pinned ? "Unpin map" : "Pin map to top"}
+                              >
+                                <Star
+                                  className={`w-3.5 h-3.5 ${rp.pinned ? "fill-current" : ""}`}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onRemoveRecentPlace(rp.placeId)}
+                                className="h-7 w-7 rounded-md text-muted-foreground hover:bg-destructive/15 hover:text-destructive inline-flex items-center justify-center transition-colors"
+                                title="Remove from history"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Inputs + Launch Action */}
         <div className="grid grid-cols-12 gap-2.5 items-end">
