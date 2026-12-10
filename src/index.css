@@ -80,7 +80,7 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-  --font-sans: "Geist", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "Geist Sans", "Geist", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "Geist Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 

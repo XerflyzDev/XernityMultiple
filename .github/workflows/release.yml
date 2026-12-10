@@ -7,19 +7,42 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.3.0)"
+        description: "Release tag (e.g. v1.4.0)"
         required: true
-        default: "v1.3.0"
+        default: "v1.4.0"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
+  build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.package.outputs.release_tag }}
+      asset_hash: ${{ steps.package.outputs.asset_hash }}
+      asset_size_mb: ${{ steps.package.outputs.asset_size_mb }}
     steps:
+      - name: Validate release tag
+        id: validate_tag
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TAG } else { $env:REF_NAME }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+([.-][0-9A-Za-z]+)*$') {
+            Write-Error "Invalid release tag format: '$tag'. Expected semver tag like v1.4.0."
+            exit 1
+          }
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -42,34 +65,57 @@ jobs:
         run: npm run tauri -- build --no-bundle
 
       - name: Package release artifacts and checksum
+        id: package
         shell: pwsh
+        env:
+          VALIDATED_TAG: ${{ steps.validate_tag.outputs.release_tag }}
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
           Copy-Item "src-tauri/target/release/xernity-multiple.exe" "release/XernityMultiple.exe" -Force
           $hash = (Get-FileHash -Path "release/XernityMultiple.exe" -Algorithm SHA256).Hash.ToLower()
           "$hash  XernityMultiple.exe" | Out-File -FilePath "release/SHA256SUMS.txt" -Encoding ascii -NoNewline
           $sizeMb = [math]::Round((Get-Item "release/XernityMultiple.exe").Length / 1MB, 2)
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "ASSET_HASH=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "ASSET_SIZE_MB=$sizeMb" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "release_tag=$env:VALIDATED_TAG" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "asset_hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "asset_size_mb=$sizeMb" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xernity-multiple-release
+          path: |
+            release/XernityMultiple.exe
+            release/SHA256SUMS.txt
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: xernity-multiple-release
+          path: release
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: XernityMultiple ${{ env.RELEASE_TAG }}
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          name: XernityMultiple ${{ needs.build.outputs.release_tag }}
           generate_release_notes: true
           body: |
-            ## XernityMultiple ${{ env.RELEASE_TAG }}
+            ## XernityMultiple ${{ needs.build.outputs.release_tag }}
 
             Lightweight native Windows **Roblox Multi-Instance & Account Manager** built with **Tauri v2 (Rust + Win32 API)** and **React**.
 
             > Clean & safe by design: does **not** modify Roblox FastFlags or inject into Roblox client memory.
 
             ### Downloads & Verification
-            - **Windows x64 Standalone**: `XernityMultiple.exe` (${{ env.ASSET_SIZE_MB }} MB)
-            - **SHA-256**: `${{ env.ASSET_HASH }}`
+            - **Windows x64 Standalone**: `XernityMultiple.exe` (${{ needs.build.outputs.asset_size_mb }} MB)
+            - **SHA-256**: `${{ needs.build.outputs.asset_hash }}`
           files: |
             release/XernityMultiple.exe
             release/SHA256SUMS.txt

@@ -36,17 +36,27 @@ export const ServersView: React.FC<ServersViewProps> = ({
   onToast,
 }) => {
   const [placeInput, setPlaceInput] = useState(currentPlaceId);
+  const [sortOrder, setSortOrder] = useState<"Asc" | "Desc">("Asc");
+  const [excludeFull, setExcludeFull] = useState(true);
   const [servers, setServers] = useState<PublicServerItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const loadServers = async (append = false) => {
+  const loadServers = async (
+    append = false,
+    overrideSort?: "Asc" | "Desc",
+    overrideExcludeFull?: boolean
+  ) => {
     if (!placeInput.trim()) return;
+    const effectiveSort = overrideSort ?? sortOrder;
+    const effectiveExclude = overrideExcludeFull ?? excludeFull;
     setLoading(true);
     try {
       const page = await api.fetchPublicServers(
         placeInput.trim(),
-        append ? nextCursor : null
+        append ? nextCursor : null,
+        effectiveSort,
+        effectiveExclude
       );
       setServers((prev) => (append ? [...prev, ...page.servers] : page.servers));
       setNextCursor(page.nextPageCursor);
@@ -73,13 +83,48 @@ export const ServersView: React.FC<ServersViewProps> = ({
             onChange={(e) => setPlaceInput(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && loadServers(false)}
             placeholder="Place ID or Game URL"
-            className="w-64 h-8 px-2.5 rounded-md bg-card border border-input font-mono text-[12.5px] text-foreground placeholder:text-muted-foreground"
+            className="w-56 h-8 px-2.5 rounded-md bg-card border border-input font-mono text-[12.5px] text-foreground placeholder:text-muted-foreground"
           />
+          <select
+            value={sortOrder}
+            onChange={(e) => {
+              const nextSort = e.target.value === "Desc" ? "Desc" : "Asc";
+              setSortOrder(nextSort);
+              setNextCursor(null);
+              if (servers.length > 0 && placeInput.trim()) {
+                loadServers(false, nextSort, excludeFull);
+              }
+            }}
+            className="h-8 px-2.5 rounded-md bg-card border border-input text-[12px] text-foreground"
+            title="Server sort order"
+          >
+            <option value="Asc">Lowest Players</option>
+            <option value="Desc">Highest Players</option>
+          </select>
+          <label
+            className="h-8 px-2.5 rounded-md bg-card border border-input text-[12px] text-foreground inline-flex items-center gap-1.5 cursor-pointer select-none shrink-0"
+            title="Hide full servers from results"
+          >
+            <input
+              type="checkbox"
+              checked={excludeFull}
+              onChange={(e) => {
+                const nextExclude = e.target.checked;
+                setExcludeFull(nextExclude);
+                setNextCursor(null);
+                if (servers.length > 0 && placeInput.trim()) {
+                  loadServers(false, sortOrder, nextExclude);
+                }
+              }}
+              className="w-3.5 h-3.5 accent-foreground"
+            />
+            Exclude Full
+          </label>
           <button
             type="button"
             disabled={loading || !placeInput.trim()}
             onClick={() => loadServers(false)}
-            className="h-8 px-3 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12px] font-medium flex items-center gap-1.5 transition-opacity disabled:opacity-40"
+            className="h-8 px-3 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12px] font-medium flex items-center gap-1.5 transition-opacity disabled:opacity-40 shrink-0"
           >
             {loading ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

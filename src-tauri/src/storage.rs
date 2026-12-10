@@ -1,7 +1,9 @@
+use crate::roblox_api::{self, AuthenticatedUser};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,8 +81,6 @@ pub struct AppSettings {
     pub global_hotkeys_enabled: bool,
     pub preferred_monitor_index: usize,
     pub launch_delay_ms: u64,
-    pub default_grid_cols: u32,
-    pub randomize_browser_tracker: bool,
     pub last_place_id: String,
     pub last_job_id: String,
     pub last_private_server_link: String,
@@ -97,8 +97,6 @@ impl Default for AppSettings {
             global_hotkeys_enabled: true,
             preferred_monitor_index: 0,
             launch_delay_ms: 4000,
-            default_grid_cols: 0,
-            randomize_browser_tracker: true,
             last_place_id: String::new(),
             last_job_id: String::new(),
             last_private_server_link: String::new(),
@@ -112,6 +110,7 @@ pub struct AppLockConfig {
     pub enabled: bool,
     pub salt: Option<String>,
     pub hash: Option<String>,
+    pub iterations: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -121,7 +120,62 @@ pub struct AppDataStore {
     pub presets: Vec<GamePreset>,
     pub settings: AppSettings,
     pub app_lock: AppLockConfig,
-    pub discord_rpc: crate::discord_rpc::DiscordRpcConfig,
+}
+
+impl AppDataStore {
+    /// Inserts or updates a Roblox account by `user.id`.
+    /// Returns `(AccountPublic, was_updated)`.
+    pub fn upsert_account(
+        &mut self,
+        user: &AuthenticatedUser,
+        encrypted_cookie: String,
+        group: Option<&str>,
+        notes: Option<&str>,
+    ) -> (AccountPublic, bool) {
+        let clean_avatar = roblox_api::sanitize_asset_url(user.avatar_url.clone());
+        let clean_group = group
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string);
+        let clean_notes = notes
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string);
+
+        if let Some(existing) = self.accounts.iter_mut().find(|a| a.user_id == user.id) {
+            existing.username = user.name.clone();
+            existing.display_name = user.display_name.clone();
+            existing.avatar_url = clean_avatar;
+            existing.cookie_encrypted = encrypted_cookie;
+            existing.is_valid = true;
+            if let Some(g) = clean_group {
+                existing.group = g;
+            }
+            if let Some(n) = clean_notes {
+                existing.notes = n;
+            }
+            return (AccountPublic::from(&*existing), true);
+        }
+
+        let new_acc = StoredAccount {
+            id: Uuid::new_v4().to_string(),
+            user_id: user.id,
+            username: user.name.clone(),
+            display_name: user.display_name.clone(),
+            avatar_url: clean_avatar,
+            group: clean_group.unwrap_or_else(|| "Default".to_string()),
+            notes: clean_notes.unwrap_or_default(),
+            cookie_encrypted: encrypted_cookie,
+            is_valid: true,
+            presence_type: None,
+            last_location: None,
+            created_at: Utc::now(),
+            last_used: None,
+        };
+        let pub_acc = AccountPublic::from(&new_acc);
+        self.accounts.push(new_acc);
+        (pub_acc, false)
+    }
 }
 
 pub fn data_dir() -> PathBuf {
@@ -137,22 +191,48 @@ pub fn store_path() -> PathBuf {
 
 pub fn load_store() -> AppDataStore {
     let path = store_path();
-    if !path.exists() {
-        return AppDataStore::default();
+    let bak_path = data_dir().join("store.json.bak");
+
+    if path.exists() {
+        if let Ok(content) = fs::read_to_string(&path) {
+            match serde_json::from_str::<AppDataStore>(&content) {
+                Ok(parsed) => return parsed,
+                Err(_) => {
+                    // Preserve corrupt store file so user data is never silently overwritten
+                    let ts = Utc::now().timestamp();
+                    let corrupt_path = data_dir().join(format!("store.corrupt.{}.json", ts));
+                    let _ = fs::copy(&path, &corrupt_path);
+                }
+            }
+        }
     }
-    let mut store: AppDataStore = match fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-        Err(_) => AppDataStore::default(),
-    };
-    if store.discord_rpc.client_id.trim().is_empty() {
-        store.discord_rpc.client_id = crate::discord_rpc::DEFAULT_DISCORD_CLIENT_ID.to_string();
+
+    // Fallback to last known good backup if available
+    if bak_path.exists() {
+        if let Ok(content) = fs::read_to_string(&bak_path) {
+            if let Ok(parsed) = serde_json::from_str::<AppDataStore>(&content) {
+                return parsed;
+            }
+        }
     }
-    store
+
+    AppDataStore::default()
 }
 
 pub fn save_store(store: &AppDataStore) -> Result<(), String> {
-    let path = store_path();
+    let dir = data_dir();
+    let path = dir.join("store.json");
+    let tmp_path = dir.join("store.json.tmp");
+    let bak_path = dir.join("store.json.bak");
+
     let json = serde_json::to_string_pretty(store)
         .map_err(|e| format!("Failed to serialize store: {}", e))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write store: {}", e))
+
+    fs::write(&tmp_path, json).map_err(|e| format!("Failed to write temp store: {}", e))?;
+
+    if path.exists() {
+        let _ = fs::copy(&path, &bak_path);
+    }
+
+    fs::rename(&tmp_path, &path).map_err(|e| format!("Failed to replace store atomically: {}", e))
 }

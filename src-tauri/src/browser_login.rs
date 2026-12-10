@@ -1,28 +1,62 @@
 use crate::dpapi;
 use crate::roblox_api;
-use crate::storage::{AccountPublic, StoredAccount};
 use crate::AppState;
-use chrono::Utc;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 pub const LOGIN_WINDOW_LABEL: &str = "roblox-login";
 
-pub async fn open_roblox_login_window(
-    app: AppHandle,
-    group: String,
-) -> Result<(), String> {
+fn login_sessions_root() -> PathBuf {
+    std::env::temp_dir().join("XernityMultiple_LoginSessions")
+}
+
+/// Removes any orphaned temporary WebView2 login profile directories left behind from prior crashes.
+pub fn sweep_stale_login_sessions() {
+    let root = login_sessions_root();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&root);
+}
+
+fn is_allowed_login_navigation(url: &url::Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_lc = host.to_ascii_lowercase();
+    const ALLOWED_DOMAINS: &[&str] = &[
+        "roblox.com",
+        "rbxcdn.com",
+        "arkoselabs.com",
+        "funcaptcha.com",
+    ];
+    ALLOWED_DOMAINS
+        .iter()
+        .any(|d| host_lc == *d || host_lc.ends_with(&format!(".{}", d)))
+}
+
+pub async fn open_roblox_login_window(app: AppHandle, group: String) -> Result<(), String> {
     // If login window already exists, focus it
     if let Some(existing) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
         let _ = existing.set_focus();
         return Ok(());
     }
 
-    // Use a fresh isolated WebView2 profile directory so every login starts completely clean
-    let session_dir = std::env::temp_dir()
-        .join("XernityMultiple_LoginSessions")
-        .join(Uuid::new_v4().to_string());
+    // Use a fresh isolated incognito WebView2 profile directory so every login starts completely clean
+    let session_dir = login_sessions_root().join(Uuid::new_v4().to_string());
     let _ = std::fs::create_dir_all(&session_dir);
 
     let login_url = url::Url::parse("https://www.roblox.com/login")
@@ -33,7 +67,9 @@ pub async fn open_roblox_login_window(
         .inner_size(520.0, 680.0)
         .center()
         .resizable(true)
+        .incognito(true)
         .data_directory(session_dir.clone())
+        .on_navigation(|url| is_allowed_login_navigation(url))
         .build()
         .map_err(|e| format!("Failed to open login window: {}", e))?;
 
@@ -46,14 +82,16 @@ pub async fn open_roblox_login_window(
 
     tokio::spawn(async move {
         let check_url = url::Url::parse("https://www.roblox.com").unwrap();
-        let mut captured_cookie: Option<String> = None;
 
         loop {
             tokio::time::sleep(Duration::from_millis(1200)).await;
 
             let Some(window) = app_handle.get_webview_window(LOGIN_WINDOW_LABEL) else {
                 // User closed the login window manually
-                let _ = app_handle.emit("login-window-closed", serde_json::json!({ "captured": false }));
+                let _ = app_handle.emit(
+                    "login-window-closed",
+                    serde_json::json!({ "captured": false }),
+                );
                 break;
             };
 
@@ -62,13 +100,16 @@ pub async fn open_roblox_login_window(
                     .into_iter()
                     .find(|c| c.name().eq_ignore_ascii_case(".ROBLOSECURITY"))
                 {
-                    let val = rbx_cookie.value().to_string();
+                    let val = Zeroizing::new(rbx_cookie.value().to_string());
                     if val.len() > 30 {
                         // Validate cookie against Roblox API before accepting
                         if let Ok(user) = roblox_api::validate_cookie(&val).await {
                             let encrypted = match dpapi::encrypt_string(&val) {
                                 Ok(enc) => enc,
                                 Err(e) => {
+                                    drop(val);
+                                    let _ = window.clear_all_browsing_data();
+                                    let _ = window.close();
                                     let _ = app_handle.emit(
                                         "login-error",
                                         serde_json::json!({ "message": e }),
@@ -76,46 +117,23 @@ pub async fn open_roblox_login_window(
                                     break;
                                 }
                             };
+                            // Zero & drop plaintext cookie immediately after DPAPI encryption
+                            drop(val);
 
                             let public_acc = {
                                 let state = app_handle.state::<AppState>();
                                 let mut store = state.store.lock().unwrap();
-
-                                if let Some(existing) =
-                                    store.accounts.iter_mut().find(|a| a.user_id == user.id)
-                                {
-                                    existing.username = user.name.clone();
-                                    existing.display_name = user.display_name.clone();
-                                    existing.avatar_url = user.avatar_url.clone();
-                                    existing.cookie_encrypted = encrypted;
-                                    existing.is_valid = true;
-                                    let pub_copy = AccountPublic::from(&*existing);
-                                    let _ = crate::storage::save_store(&store);
-                                    pub_copy
-                                } else {
-                                    let new_acc = StoredAccount {
-                                        id: Uuid::new_v4().to_string(),
-                                        user_id: user.id,
-                                        username: user.name.clone(),
-                                        display_name: user.display_name.clone(),
-                                        avatar_url: user.avatar_url.clone(),
-                                        group: target_group.clone(),
-                                        notes: String::new(),
-                                        cookie_encrypted: encrypted,
-                                        is_valid: true,
-                                        presence_type: None,
-                                        last_location: None,
-                                        created_at: Utc::now(),
-                                        last_used: None,
-                                    };
-                                    let pub_copy = AccountPublic::from(&new_acc);
-                                    store.accounts.push(new_acc);
-                                    let _ = crate::storage::save_store(&store);
-                                    pub_copy
-                                }
+                                let (pub_copy, _) = store.upsert_account(
+                                    &user,
+                                    encrypted,
+                                    Some(&target_group),
+                                    None,
+                                );
+                                let _ = crate::storage::save_store(&store);
+                                pub_copy
                             };
 
-                            captured_cookie = Some(val);
+                            let _ = window.clear_all_browsing_data();
                             let _ = window.close();
                             let _ = app_handle.emit("login-captured", &public_acc);
                             break;
@@ -125,10 +143,13 @@ pub async fn open_roblox_login_window(
             }
         }
 
-        // Cleanup temporary browser profile directory
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let _ = std::fs::remove_dir_all(&session_dir);
-        let _ = captured_cookie;
+        // Cleanup temporary browser profile directory with retries (WebView2 releases file locks asynchronously)
+        for attempt in 0..5u64 {
+            tokio::time::sleep(Duration::from_secs(1 + attempt / 2)).await;
+            if !session_dir.exists() || std::fs::remove_dir_all(&session_dir).is_ok() {
+                break;
+            }
+        }
     });
 
     Ok(())

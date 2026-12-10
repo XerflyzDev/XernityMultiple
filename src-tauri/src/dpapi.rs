@@ -1,19 +1,63 @@
+#[cfg(not(windows))]
+compile_error!("XernityMultiple requires Windows DPAPI");
+
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use windows::Win32::Foundation::{LocalFree, HLOCAL};
+use windows::Win32::Security::Cryptography::{
+    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+};
+use zeroize::{Zeroize, Zeroizing};
 
-#[cfg(windows)]
+/// RAII guard for Win32 `LocalAlloc`-allocated DPAPI buffers (`CRYPT_INTEGER_BLOB.pbData`).
+/// Zeroes the buffer contents before calling `LocalFree` so sensitive data never leaks on drop
+/// or early error returns.
+struct LocalFreeGuard {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl LocalFreeGuard {
+    fn from_blob(blob: &CRYPT_INTEGER_BLOB) -> Self {
+        Self {
+            ptr: blob.pbData,
+            len: blob.cbData as usize,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        if self.ptr.is_null() || self.len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
+impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                if self.len > 0 {
+                    std::slice::from_raw_parts_mut(self.ptr, self.len).zeroize();
+                }
+                let _ = LocalFree(HLOCAL(self.ptr as *mut _));
+            }
+            self.ptr = std::ptr::null_mut();
+            self.len = 0;
+        }
+    }
+}
+
 pub fn encrypt_string(plaintext: &str) -> Result<String, String> {
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
-    use windows::Win32::Security::Cryptography::{
-        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    };
-
     if plaintext.is_empty() {
         return Ok(String::new());
     }
 
-    let mut input_bytes = plaintext.as_bytes().to_vec();
+    let mut input_bytes = Zeroizing::new(plaintext.as_bytes().to_vec());
+    let cb_data = u32::try_from(input_bytes.len())
+        .map_err(|_| "Input exceeds DPAPI maximum size".to_string())?;
     let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: input_bytes.len() as u32,
+        cbData: cb_data,
         pbData: input_bytes.as_mut_ptr(),
     };
     let mut out_blob = CRYPT_INTEGER_BLOB::default();
@@ -29,31 +73,26 @@ pub fn encrypt_string(plaintext: &str) -> Result<String, String> {
             &mut out_blob,
         )
         .map_err(|e| format!("DPAPI encrypt failed: {}", e))?;
-
-        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
-        let encoded = BASE64.encode(slice);
-        let _ = LocalFree(HLOCAL(out_blob.pbData as *mut _));
-        Ok(encoded)
     }
+
+    let guard = LocalFreeGuard::from_blob(&out_blob);
+    Ok(BASE64.encode(guard.as_slice()))
 }
 
-#[cfg(windows)]
 pub fn decrypt_string(encoded: &str) -> Result<String, String> {
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
-    use windows::Win32::Security::Cryptography::{
-        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-    };
-
     if encoded.is_empty() {
         return Ok(String::new());
     }
 
-    let mut encrypted = BASE64
-        .decode(encoded)
-        .map_err(|e| format!("Base64 decode failed: {}", e))?;
-
+    let mut encrypted = Zeroizing::new(
+        BASE64
+            .decode(encoded)
+            .map_err(|e| format!("Base64 decode failed: {}", e))?,
+    );
+    let cb_data = u32::try_from(encrypted.len())
+        .map_err(|_| "Encrypted payload exceeds DPAPI maximum size".to_string())?;
     let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: encrypted.len() as u32,
+        cbData: cb_data,
         pbData: encrypted.as_mut_ptr(),
     };
     let mut out_blob = CRYPT_INTEGER_BLOB::default();
@@ -69,24 +108,16 @@ pub fn decrypt_string(encoded: &str) -> Result<String, String> {
             &mut out_blob,
         )
         .map_err(|e| format!("DPAPI decrypt failed: {}", e))?;
-
-        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
-        let plaintext = String::from_utf8(slice.to_vec())
-            .map_err(|e| format!("UTF-8 decode failed: {}", e))?;
-        let _ = LocalFree(HLOCAL(out_blob.pbData as *mut _));
-        Ok(plaintext)
     }
-}
 
-#[cfg(not(windows))]
-pub fn encrypt_string(plaintext: &str) -> Result<String, String> {
-    Ok(BASE64.encode(plaintext.as_bytes()))
-}
-
-#[cfg(not(windows))]
-pub fn decrypt_string(encoded: &str) -> Result<String, String> {
-    let bytes = BASE64
-        .decode(encoded)
-        .map_err(|e| format!("Base64 decode failed: {}", e))?;
-    String::from_utf8(bytes).map_err(|e| format!("UTF-8 decode failed: {}", e))
+    let guard = LocalFreeGuard::from_blob(&out_blob);
+    let raw = guard.as_slice().to_vec();
+    match String::from_utf8(raw) {
+        Ok(plaintext) => Ok(plaintext),
+        Err(e) => {
+            let mut invalid = e.into_bytes();
+            invalid.zeroize();
+            Err("UTF-8 decode failed".to_string())
+        }
+    }
 }

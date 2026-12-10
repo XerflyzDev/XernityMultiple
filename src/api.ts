@@ -5,7 +5,6 @@ import type {
   AppSettings,
   BackupImportSummary,
   BulkImportResult,
-  DiscordRpcConfig,
   DiscordRpcStatus,
   GamePreset,
   LaunchProgressEvent,
@@ -13,12 +12,19 @@ import type {
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
+  ReleaseUpdateInfo,
   ResolvedShareLink,
+  RobloxInstallStatus,
   RobloxInstanceInfo,
   ServerListPage,
 } from "./types";
 
 export const api = {
+  // App Info, Pre-Flight & Update Checker
+  getAppVersion: () => invoke<string>("get_app_version"),
+  checkRobloxInstall: () => invoke<RobloxInstallStatus>("check_roblox_install"),
+  checkLatestRelease: () => invoke<ReleaseUpdateInfo>("check_latest_release"),
+
   // App Lock
   getAppLockStatus: () => invoke<AppLockStatus>("get_app_lock_status"),
   unlockApp: (password: string) => invoke<boolean>("unlock_app", { password }),
@@ -68,17 +74,25 @@ export const api = {
 
   // Game & Launcher
   fetchPlaceInfo: (placeId: string) => invoke<PlaceInfo>("fetch_place_info", { placeId }),
-  fetchPublicServers: (placeId: string, cursor?: string | null) =>
-    invoke<ServerListPage>("fetch_public_servers", { placeId, cursor: cursor || null }),
+  fetchPublicServers: (
+    placeId: string,
+    cursor?: string | null,
+    sortOrder?: "Asc" | "Desc" | null,
+    excludeFull?: boolean | null
+  ) =>
+    invoke<ServerListPage>("fetch_public_servers", {
+      placeId,
+      cursor: cursor || null,
+      sortOrder: sortOrder || null,
+      excludeFull: excludeFull ?? null,
+    }),
   resolveShareLink: (url: string) => invoke<ResolvedShareLink>("resolve_share_link", { url }),
   launchAccounts: (req: LaunchRequest) =>
     invoke<LaunchProgressEvent[]>("launch_accounts", { req }),
+  cancelBatchLaunch: () => invoke<void>("cancel_batch_launch"),
 
-  // Discord Rich Presence
-  getDiscordRpcConfig: () => invoke<DiscordRpcConfig>("get_discord_rpc_config"),
+  // Discord Rich Presence (read-only built-in status & reconnect)
   getDiscordRpcStatus: () => invoke<DiscordRpcStatus>("get_discord_rpc_status"),
-  saveDiscordRpcConfig: (config: DiscordRpcConfig) =>
-    invoke<DiscordRpcStatus>("save_discord_rpc_config", { config }),
   reconnectDiscordRpc: () => invoke<DiscordRpcStatus>("reconnect_discord_rpc"),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
 

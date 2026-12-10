@@ -10,14 +10,22 @@ import {
   Lock,
   Sun,
   Moon,
+  ArrowUpRight,
 } from "lucide-react";
-import type { DiscordRpcStatus, MultiRobloxStatus } from "../types";
+import type {
+  DiscordRpcStatus,
+  MultiRobloxStatus,
+  ReleaseUpdateInfo,
+} from "../types";
 
 export type NavTab = "accounts" | "instances" | "servers" | "settings";
 
 interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
+  appVersion: string;
+  updateInfo: ReleaseUpdateInfo | null;
+  onOpenUpdateUrl: (url: string) => void;
   multiStatus: MultiRobloxStatus | null;
   onToggleMulti: (enabled: boolean) => void;
   onSweepHandles: () => void;
@@ -37,6 +45,9 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onSelectTab,
+  appVersion,
+  updateInfo,
+  onOpenUpdateUrl,
   multiStatus,
   onToggleMulti,
   onSweepHandles,
@@ -119,7 +130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 XernityMultiple
               </div>
               <div className="text-[11px] text-muted-foreground leading-tight font-mono">
-                v1.3.1
+                {appVersion.startsWith("v") ? appVersion : `v${appVersion}`}
               </div>
             </div>
           </div>
@@ -149,6 +160,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
         </div>
+
+        {/* Optional GitHub Release Update Badge */}
+        {updateInfo?.hasUpdate && (
+          <div className="px-3 pt-2.5">
+            <button
+              type="button"
+              onClick={() => onOpenUpdateUrl(updateInfo.releaseUrl)}
+              className="w-full px-2.5 py-1.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] font-medium text-foreground flex items-center justify-between gap-1.5 transition-colors"
+              title={`Open release ${updateInfo.latestVersion} on GitHub`}
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                <span className="truncate font-mono">
+                  Update{" "}
+                  {updateInfo.latestVersion.startsWith("v")
+                    ? updateInfo.latestVersion
+                    : `v${updateInfo.latestVersion}`}
+                </span>
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+            </button>
+          </div>
+        )}
 
         {/* Multi-Roblox Engine Control */}
         <div className="p-3 border-b border-border">
@@ -272,7 +306,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </div>
         )}
-        {discordStatus?.enabled && (
+        {discordStatus && (
           <div className="flex items-center justify-between text-muted-foreground">
             <span>Discord RPC</span>
             <span className="font-medium text-foreground flex items-center gap-1.5">
@@ -287,8 +321,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               {discordStatus.connected
                 ? "Connected"
-                : discordStatus.state === "missing_client_id"
-                ? "Needs ID"
                 : discordStatus.state === "error"
                 ? "Error"
                 : "Waiting"}

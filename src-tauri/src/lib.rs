@@ -10,20 +10,29 @@ mod watchdog;
 mod window_manager;
 
 use chrono::Utc;
-use discord_rpc::{DiscordRpcConfig, DiscordRpcManager, DiscordRpcStatus};
+use discord_rpc::{DiscordRpcManager, DiscordRpcStatus};
 use multi_roblox::{MultiRobloxEngine, MultiRobloxStatus};
-use roblox_api::{PlaceInfo, ResolvedShareLink, ServerListPage};
+use roblox_api::{ApiError, PlaceInfo, ReleaseUpdateInfo, ResolvedShareLink, ServerListPage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use storage::{AccountPublic, AppDataStore, AppSettings, GamePreset, StoredAccount};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use uuid::Uuid;
 use watchdog::WatchdogTracker;
-use window_manager::{MonitorInfo, RobloxInstanceInfo};
+use window_manager::{MonitorInfo, RobloxInstallStatus, RobloxInstanceInfo};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+pub struct UnlockRateLimit {
+    failed_attempts: u32,
+    locked_until: Option<Instant>,
+}
 
 pub struct AppState {
     pub store: Mutex<AppDataStore>,
@@ -31,23 +40,31 @@ pub struct AppState {
     pub watchdog: WatchdogTracker,
     pub discord_rpc: DiscordRpcManager,
     pub unlocked: AtomicBool,
+    pub launch_cancel: AtomicBool,
+    pub unlock_guard: Mutex<UnlockRateLimit>,
 }
 
 impl AppState {
+    pub fn is_unlocked(&self) -> bool {
+        self.unlocked.load(Ordering::Acquire)
+    }
+
     pub fn sync_discord_presence(
         &self,
         active_clients: usize,
         guarded_clients: usize,
-        total_accounts: usize,
         multi_roblox_on: bool,
     ) {
-        self.discord_rpc.update_counts(
-            active_clients,
-            guarded_clients,
-            total_accounts,
-            multi_roblox_on,
-        );
+        self.discord_rpc
+            .update_counts(active_clients, guarded_clients, multi_roblox_on);
     }
+}
+
+fn require_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
+    if !state.is_unlocked() {
+        return Err("Application is locked. Unlock with your master password first.".to_string());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,7 +105,7 @@ pub struct AppLockStatus {
     pub unlocked: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupAccountEntry {
     user_id: u64,
@@ -98,6 +115,20 @@ struct BackupAccountEntry {
     group: String,
     notes: String,
     cookie_plain: String,
+}
+
+impl fmt::Debug for BackupAccountEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BackupAccountEntry")
+            .field("user_id", &self.user_id)
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("avatar_url", &self.avatar_url)
+            .field("group", &self.group)
+            .field("notes", &self.notes)
+            .field("cookie_plain", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +146,12 @@ pub struct BackupImportSummary {
     pub presets_imported: usize,
 }
 
-// ─── App Lock Commands ───────────────────────────────────────────────────────
+// ─── App Version & Lock Commands ─────────────────────────────────────────────
+
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
 
 #[tauri::command]
 fn get_app_lock_status(state: State<'_, AppState>) -> AppLockStatus {
@@ -123,74 +159,150 @@ fn get_app_lock_status(state: State<'_, AppState>) -> AppLockStatus {
     let unlocked = if !enabled {
         true
     } else {
-        state.unlocked.load(Ordering::Relaxed)
+        state.is_unlocked()
     };
     AppLockStatus { enabled, unlocked }
 }
 
 #[tauri::command]
-fn unlock_app(password: String, state: State<'_, AppState>) -> Result<bool, String> {
-    let store = state.store.lock().unwrap();
-    if !store.app_lock.enabled {
-        state.unlocked.store(true, Ordering::Relaxed);
+async fn unlock_app(password: String, state: State<'_, AppState>) -> Result<bool, String> {
+    // Enforce brute-force lockout backoff
+    {
+        let guard = state.unlock_guard.lock().unwrap();
+        if let Some(until) = guard.locked_until {
+            let now = Instant::now();
+            if now < until {
+                let remaining = (until - now).as_secs().max(1);
+                return Err(format!(
+                    "Too many failed attempts. Please wait {}s before trying again.",
+                    remaining
+                ));
+            }
+        }
+    }
+
+    let lock_cfg = {
+        let store = state.store.lock().unwrap();
+        store.app_lock.clone()
+    };
+
+    if !lock_cfg.enabled {
+        let mut guard = state.unlock_guard.lock().unwrap();
+        guard.failed_attempts = 0;
+        guard.locked_until = None;
+        state.unlocked.store(true, Ordering::Release);
         return Ok(true);
     }
-    let (Some(salt), Some(hash)) = (&store.app_lock.salt, &store.app_lock.hash) else {
-        state.unlocked.store(true, Ordering::Relaxed);
+
+    let (Some(salt), Some(hash)) = (lock_cfg.salt, lock_cfg.hash) else {
+        let mut guard = state.unlock_guard.lock().unwrap();
+        guard.failed_attempts = 0;
+        guard.locked_until = None;
+        state.unlocked.store(true, Ordering::Release);
         return Ok(true);
     };
-    if security::verify_password(&password, salt, hash) {
-        state.unlocked.store(true, Ordering::Relaxed);
+
+    let pwd = Zeroizing::new(password);
+    let iterations = lock_cfg.iterations;
+    let verified = tokio::task::spawn_blocking(move || {
+        security::verify_password(&pwd, &salt, &hash, iterations)
+    })
+    .await
+    .map_err(|_| "Password verification task failed.".to_string())?;
+
+    if verified {
+        let mut guard = state.unlock_guard.lock().unwrap();
+        guard.failed_attempts = 0;
+        guard.locked_until = None;
+        state.unlocked.store(true, Ordering::Release);
         Ok(true)
     } else {
-        Err("Incorrect master password.".to_string())
+        let mut guard = state.unlock_guard.lock().unwrap();
+        guard.failed_attempts = guard.failed_attempts.saturating_add(1);
+        if guard.failed_attempts >= 5 {
+            let exp = (guard.failed_attempts - 5).min(5);
+            let lockout_secs = (15u64 << exp).min(300);
+            guard.locked_until = Some(Instant::now() + Duration::from_secs(lockout_secs));
+            Err(format!(
+                "Incorrect master password. Locked out for {}s.",
+                lockout_secs
+            ))
+        } else {
+            Err("Incorrect master password.".to_string())
+        }
     }
 }
 
 #[tauri::command]
 fn lock_app_now(state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
     let enabled = state.store.lock().unwrap().app_lock.enabled;
     if !enabled {
         return Err("Set a Master Password in Settings first.".to_string());
     }
-    state.unlocked.store(false, Ordering::Relaxed);
+    state.unlocked.store(false, Ordering::Release);
     Ok(())
 }
 
 #[tauri::command]
-fn configure_app_lock(
+async fn configure_app_lock(
     enable: bool,
     current_password: Option<String>,
     new_password: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<AppLockStatus, String> {
-    let mut store = state.store.lock().unwrap();
+    require_unlocked(&state)?;
 
-    // If lock is currently enabled, verify current_password before modifying or disabling
-    if store.app_lock.enabled {
-        let cur = current_password.unwrap_or_default();
-        if let (Some(salt), Some(hash)) = (&store.app_lock.salt, &store.app_lock.hash) {
-            if !security::verify_password(&cur, salt, hash) {
+    let existing_cfg = {
+        let store = state.store.lock().unwrap();
+        store.app_lock.clone()
+    };
+
+    // If lock is currently enabled, verify current_password off the UI thread before modifying or disabling
+    if existing_cfg.enabled {
+        if let (Some(salt), Some(hash)) = (existing_cfg.salt, existing_cfg.hash) {
+            let cur = Zeroizing::new(current_password.unwrap_or_default());
+            let iterations = existing_cfg.iterations;
+            let ok = tokio::task::spawn_blocking(move || {
+                security::verify_password(&cur, &salt, &hash, iterations)
+            })
+            .await
+            .map_err(|_| "Password verification task failed.".to_string())?;
+            if !ok {
                 return Err("Current master password is incorrect.".to_string());
             }
         }
     }
 
-    if enable {
-        let pwd = new_password.unwrap_or_default();
-        if pwd.len() < 4 {
-            return Err("Master password must be at least 4 characters.".to_string());
+    let hashed_pair = if enable {
+        let pwd = Zeroizing::new(new_password.unwrap_or_default());
+        if pwd.chars().count() < security::MIN_PASSWORD_LEN {
+            return Err(format!(
+                "Master password must be at least {} characters.",
+                security::MIN_PASSWORD_LEN
+            ));
         }
-        let (salt, hash) = security::hash_password(&pwd);
+        let pair = tokio::task::spawn_blocking(move || security::hash_password(&pwd))
+            .await
+            .map_err(|_| "Password hashing task failed.".to_string())??;
+        Some(pair)
+    } else {
+        None
+    };
+
+    let mut store = state.store.lock().unwrap();
+    if let Some((salt, hash)) = hashed_pair {
         store.app_lock.enabled = true;
         store.app_lock.salt = Some(salt);
         store.app_lock.hash = Some(hash);
-        state.unlocked.store(true, Ordering::Relaxed);
+        store.app_lock.iterations = Some(security::PBKDF2_ITERS);
+        state.unlocked.store(true, Ordering::Release);
     } else {
         store.app_lock.enabled = false;
         store.app_lock.salt = None;
         store.app_lock.hash = None;
-        state.unlocked.store(true, Ordering::Relaxed);
+        store.app_lock.iterations = None;
+        state.unlocked.store(true, Ordering::Release);
     }
 
     storage::save_store(&store)?;
@@ -203,8 +315,9 @@ fn configure_app_lock(
 // ─── Multi-Roblox Commands ───────────────────────────────────────────────────
 
 #[tauri::command]
-fn get_multi_roblox_status(state: State<'_, AppState>) -> MultiRobloxStatus {
-    state.multi_engine.get_status()
+fn get_multi_roblox_status(state: State<'_, AppState>) -> Result<MultiRobloxStatus, String> {
+    require_unlocked(&state)?;
+    Ok(state.multi_engine.get_status())
 }
 
 #[tauri::command]
@@ -212,6 +325,7 @@ fn toggle_multi_roblox(
     enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<MultiRobloxStatus, String> {
+    require_unlocked(&state)?;
     let status = state.multi_engine.set_enabled(enabled);
     {
         let mut store = state.store.lock().unwrap();
@@ -223,15 +337,38 @@ fn toggle_multi_roblox(
 
 #[tauri::command]
 fn sweep_singleton_handles(state: State<'_, AppState>) -> Result<usize, String> {
+    require_unlocked(&state)?;
     state.multi_engine.sweep_singleton_handles()
+}
+
+// ─── Pre-Flight & Update Checker Commands ────────────────────────────────────
+
+#[tauri::command]
+fn check_roblox_install(state: State<'_, AppState>) -> Result<RobloxInstallStatus, String> {
+    require_unlocked(&state)?;
+    Ok(window_manager::check_roblox_install())
+}
+
+#[tauri::command]
+async fn check_latest_release(state: State<'_, AppState>) -> Result<ReleaseUpdateInfo, String> {
+    require_unlocked(&state)?;
+    roblox_api::check_latest_release().await
+}
+
+#[tauri::command]
+fn cancel_batch_launch(state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
+    state.launch_cancel.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 // ─── Account Commands ────────────────────────────────────────────────────────
 
 #[tauri::command]
-fn list_accounts(state: State<'_, AppState>) -> Vec<AccountPublic> {
+fn list_accounts(state: State<'_, AppState>) -> Result<Vec<AccountPublic>, String> {
+    require_unlocked(&state)?;
     let store = state.store.lock().unwrap();
-    store.accounts.iter().map(AccountPublic::from).collect()
+    Ok(store.accounts.iter().map(AccountPublic::from).collect())
 }
 
 #[tauri::command]
@@ -241,52 +378,16 @@ async fn add_account_by_cookie(
     notes: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<AccountPublic, String> {
-    let clean = roblox_api::sanitize_cookie(&cookie);
-    let user = roblox_api::validate_cookie(&clean).await?;
+    require_unlocked(&state)?;
+    let clean = Zeroizing::new(roblox_api::sanitize_cookie(&cookie));
+    let user = roblox_api::validate_cookie(&clean)
+        .await
+        .map_err(ApiError::into_message)?;
     let encrypted = dpapi::encrypt_string(&clean)?;
+    drop(clean);
 
     let mut store = state.store.lock().unwrap();
-    let grp = group
-        .map(|g| g.trim().to_string())
-        .filter(|g| !g.is_empty())
-        .unwrap_or_else(|| "Default".to_string());
-    let note_str = notes.unwrap_or_default().trim().to_string();
-
-    if let Some(existing) = store.accounts.iter_mut().find(|a| a.user_id == user.id) {
-        existing.username = user.name;
-        existing.display_name = user.display_name;
-        existing.avatar_url = user.avatar_url;
-        existing.cookie_encrypted = encrypted;
-        existing.is_valid = true;
-        if !grp.is_empty() {
-            existing.group = grp;
-        }
-        if !note_str.is_empty() {
-            existing.notes = note_str;
-        }
-        let res = AccountPublic::from(&*existing);
-        storage::save_store(&store)?;
-        return Ok(res);
-    }
-
-    let acc = StoredAccount {
-        id: Uuid::new_v4().to_string(),
-        user_id: user.id,
-        username: user.name,
-        display_name: user.display_name,
-        avatar_url: user.avatar_url,
-        group: grp,
-        notes: note_str,
-        cookie_encrypted: encrypted,
-        is_valid: true,
-        presence_type: None,
-        last_location: None,
-        created_at: Utc::now(),
-        last_used: None,
-    };
-
-    let res = AccountPublic::from(&acc);
-    store.accounts.push(acc);
+    let (res, _) = store.upsert_account(&user, encrypted, group.as_deref(), notes.as_deref());
     storage::save_store(&store)?;
     Ok(res)
 }
@@ -298,20 +399,22 @@ async fn bulk_import_cookies(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<BulkImportResult, String> {
+    require_unlocked(&state)?;
     let grp = group
         .map(|g| g.trim().to_string())
         .filter(|g| !g.is_empty())
         .unwrap_or_else(|| "Default".to_string());
 
-    let mut unique_cookies: Vec<String> = Vec::new();
+    let mut unique_cookies: Vec<Zeroizing<String>> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for line in raw_text.lines() {
         let cleaned = roblox_api::sanitize_cookie(line);
         if cleaned.len() >= 30 && seen.insert(cleaned.clone()) {
-            unique_cookies.push(cleaned);
+            unique_cookies.push(Zeroizing::new(cleaned));
         }
     }
+    drop(seen);
 
     if unique_cookies.is_empty() {
         return Err("No valid .ROBLOSECURITY cookies found in input.".to_string());
@@ -338,33 +441,13 @@ async fn bulk_import_cookies(
         match roblox_api::validate_cookie(&cookie).await {
             Ok(user) => match dpapi::encrypt_string(&cookie) {
                 Ok(encrypted) => {
+                    drop(cookie);
                     let mut store = state.store.lock().unwrap();
-                    if let Some(existing) =
-                        store.accounts.iter_mut().find(|a| a.user_id == user.id)
-                    {
-                        existing.username = user.name;
-                        existing.display_name = user.display_name;
-                        existing.avatar_url = user.avatar_url;
-                        existing.cookie_encrypted = encrypted;
-                        existing.is_valid = true;
-                        existing.group = grp.clone();
+                    let (_, was_updated) =
+                        store.upsert_account(&user, encrypted, Some(&grp), None);
+                    if was_updated {
                         updated += 1;
                     } else {
-                        store.accounts.push(StoredAccount {
-                            id: Uuid::new_v4().to_string(),
-                            user_id: user.id,
-                            username: user.name,
-                            display_name: user.display_name,
-                            avatar_url: user.avatar_url,
-                            group: grp.clone(),
-                            notes: String::new(),
-                            cookie_encrypted: encrypted,
-                            is_valid: true,
-                            presence_type: None,
-                            last_location: None,
-                            created_at: Utc::now(),
-                            last_used: None,
-                        });
                         added += 1;
                     }
                     let _ = storage::save_store(&store);
@@ -390,7 +473,12 @@ async fn bulk_import_cookies(
 }
 
 #[tauri::command]
-async fn open_browser_login(app: AppHandle, group: Option<String>) -> Result<(), String> {
+async fn open_browser_login(
+    app: AppHandle,
+    group: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
     browser_login::open_roblox_login_window(app, group.unwrap_or_else(|| "Default".to_string()))
         .await
 }
@@ -402,6 +490,7 @@ fn update_account_meta(
     notes: String,
     state: State<'_, AppState>,
 ) -> Result<AccountPublic, String> {
+    require_unlocked(&state)?;
     let mut store = state.store.lock().unwrap();
     let acc = store
         .accounts
@@ -421,6 +510,7 @@ fn update_account_meta(
 
 #[tauri::command]
 fn remove_account(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
     let mut store = state.store.lock().unwrap();
     store.accounts.retain(|a| a.id != id);
     storage::save_store(&store)
@@ -428,6 +518,7 @@ fn remove_account(id: String, state: State<'_, AppState>) -> Result<(), String> 
 
 #[tauri::command]
 async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<AccountPublic>, String> {
+    require_unlocked(&state)?;
     let snapshot: Vec<(String, u64, String)> = {
         let store = state.store.lock().unwrap();
         store
@@ -437,41 +528,64 @@ async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<Accou
             .collect()
     };
 
-    let mut first_valid_cookie: Option<String> = None;
-    let mut updates: Vec<(String, bool, Option<roblox_api::AuthenticatedUser>)> = Vec::new();
+    enum RefreshOutcome {
+        Valid(roblox_api::AuthenticatedUser),
+        Invalid,
+        TransientUnchanged,
+    }
+
+    let mut first_valid_cookie: Option<Zeroizing<String>> = None;
+    let mut updates: Vec<(String, RefreshOutcome)> = Vec::new();
 
     for (id, _uid, enc) in &snapshot {
         match dpapi::decrypt_string(enc) {
-            Ok(cookie) => match roblox_api::validate_cookie(&cookie).await {
-                Ok(user) => {
-                    if first_valid_cookie.is_none() {
-                        first_valid_cookie = Some(cookie);
+            Ok(cookie_raw) => {
+                let cookie = Zeroizing::new(cookie_raw);
+                match roblox_api::validate_cookie(&cookie).await {
+                    Ok(user) => {
+                        if first_valid_cookie.is_none() {
+                            first_valid_cookie = Some(cookie);
+                        }
+                        updates.push((id.clone(), RefreshOutcome::Valid(user)));
                     }
-                    updates.push((id.clone(), true, Some(user)));
+                    Err(err) if err.is_auth_failure() => {
+                        updates.push((id.clone(), RefreshOutcome::Invalid));
+                    }
+                    Err(_) => {
+                        // Transient network / 429 / 5xx error: do not falsely mark cookie invalid
+                        updates.push((id.clone(), RefreshOutcome::TransientUnchanged));
+                    }
                 }
-                Err(_) => {
-                    updates.push((id.clone(), false, None));
-                }
-            },
-            Err(_) => updates.push((id.clone(), false, None)),
+            }
+            Err(_) => updates.push((id.clone(), RefreshOutcome::Invalid)),
         }
     }
 
     let user_ids: Vec<u64> = snapshot.iter().map(|(_, uid, _)| *uid).collect();
-    let presences = roblox_api::fetch_presences(&user_ids, first_valid_cookie.as_deref())
-        .await
-        .unwrap_or_default();
+    let presences = roblox_api::fetch_presences(
+        &user_ids,
+        first_valid_cookie.as_ref().map(|c| c.as_str()),
+    )
+    .await
+    .unwrap_or_default();
+    drop(first_valid_cookie);
 
     let mut store = state.store.lock().unwrap();
-    for (id, valid, maybe_user) in updates {
+    for (id, outcome) in updates {
         if let Some(acc) = store.accounts.iter_mut().find(|a| a.id == id) {
-            acc.is_valid = valid;
-            if let Some(u) = maybe_user {
-                acc.username = u.name;
-                acc.display_name = u.display_name;
-                if u.avatar_url.is_some() {
-                    acc.avatar_url = u.avatar_url;
+            match outcome {
+                RefreshOutcome::Valid(u) => {
+                    acc.is_valid = true;
+                    acc.username = u.name;
+                    acc.display_name = u.display_name;
+                    if let Some(clean_avatar) = roblox_api::sanitize_asset_url(u.avatar_url) {
+                        acc.avatar_url = Some(clean_avatar);
+                    }
                 }
+                RefreshOutcome::Invalid => {
+                    acc.is_valid = false;
+                }
+                RefreshOutcome::TransientUnchanged => {}
             }
             if let Some(p) = presences.iter().find(|p| p.user_id == acc.user_id) {
                 acc.presence_type = Some(p.user_presence_type);
@@ -487,43 +601,67 @@ async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<Accou
 // ─── Encrypted Backup / Restore ──────────────────────────────────────────────
 
 #[tauri::command]
-fn export_encrypted_backup(
+async fn export_encrypted_backup(
     password: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let store = state.store.lock().unwrap();
-    let mut entries = Vec::new();
-    for acc in &store.accounts {
-        let plain = dpapi::decrypt_string(&acc.cookie_encrypted)?;
-        entries.push(BackupAccountEntry {
-            user_id: acc.user_id,
-            username: acc.username.clone(),
-            display_name: acc.display_name.clone(),
-            avatar_url: acc.avatar_url.clone(),
-            group: acc.group.clone(),
-            notes: acc.notes.clone(),
-            cookie_plain: plain,
-        });
+    require_unlocked(&state)?;
+
+    let pwd = Zeroizing::new(password);
+    if pwd.chars().count() < security::MIN_PASSWORD_LEN {
+        return Err(format!(
+            "Backup password must be at least {} characters.",
+            security::MIN_PASSWORD_LEN
+        ));
     }
 
-    let payload = BackupPayload {
-        exported_at: Utc::now().to_rfc3339(),
-        accounts: entries,
-        presets: store.presets.clone(),
+    let json = {
+        let store = state.store.lock().unwrap();
+        let mut entries = Vec::new();
+        for acc in &store.accounts {
+            let plain = dpapi::decrypt_string(&acc.cookie_encrypted)?;
+            entries.push(BackupAccountEntry {
+                user_id: acc.user_id,
+                username: acc.username.clone(),
+                display_name: acc.display_name.clone(),
+                avatar_url: roblox_api::sanitize_asset_url(acc.avatar_url.clone()),
+                group: acc.group.clone(),
+                notes: acc.notes.clone(),
+                cookie_plain: plain,
+            });
+        }
+
+        let payload = BackupPayload {
+            exported_at: Utc::now().to_rfc3339(),
+            accounts: entries,
+            presets: store.presets.clone(),
+        };
+        Zeroizing::new(serde_json::to_string(&payload).map_err(|e| e.to_string())?)
     };
-    let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
-    security::encrypt_vault(&json, &password)
+
+    tokio::task::spawn_blocking(move || security::encrypt_vault(&json, &pwd))
+        .await
+        .map_err(|_| "Backup encryption task failed.".to_string())?
 }
 
 #[tauri::command]
-fn import_encrypted_backup(
+async fn import_encrypted_backup(
     vault_json: String,
     password: String,
     state: State<'_, AppState>,
 ) -> Result<BackupImportSummary, String> {
-    let plain_json = security::decrypt_vault(&vault_json, &password)?;
+    require_unlocked(&state)?;
+
+    let pwd = Zeroizing::new(password);
+    let plain_json = Zeroizing::new(
+        tokio::task::spawn_blocking(move || security::decrypt_vault(&vault_json, &pwd))
+            .await
+            .map_err(|_| "Backup decryption task failed.".to_string())??,
+    );
+
     let payload: BackupPayload = serde_json::from_str(&plain_json)
         .map_err(|e| format!("Backup payload parse error: {}", e))?;
+    drop(plain_json);
 
     let mut store = state.store.lock().unwrap();
     let mut accounts_imported = 0usize;
@@ -531,6 +669,7 @@ fn import_encrypted_backup(
 
     for entry in payload.accounts {
         let enc = dpapi::encrypt_string(&entry.cookie_plain)?;
+        let clean_avatar = roblox_api::sanitize_asset_url(entry.avatar_url);
         if let Some(existing) = store
             .accounts
             .iter_mut()
@@ -538,7 +677,7 @@ fn import_encrypted_backup(
         {
             existing.username = entry.username;
             existing.display_name = entry.display_name;
-            existing.avatar_url = entry.avatar_url;
+            existing.avatar_url = clean_avatar;
             existing.group = entry.group;
             existing.notes = entry.notes;
             existing.cookie_encrypted = enc;
@@ -549,7 +688,7 @@ fn import_encrypted_backup(
                 user_id: entry.user_id,
                 username: entry.username,
                 display_name: entry.display_name,
-                avatar_url: entry.avatar_url,
+                avatar_url: clean_avatar,
                 group: entry.group,
                 notes: entry.notes,
                 cookie_encrypted: enc,
@@ -571,6 +710,7 @@ fn import_encrypted_backup(
         {
             store.presets.push(GamePreset {
                 id: Uuid::new_v4().to_string(),
+                icon_url: roblox_api::sanitize_asset_url(p.icon_url),
                 ..p
             });
             presets_imported += 1;
@@ -587,42 +727,22 @@ fn import_encrypted_backup(
 // ─── Discord Rich Presence Commands ──────────────────────────────────────────
 
 #[tauri::command]
-fn get_discord_rpc_config(state: State<'_, AppState>) -> DiscordRpcConfig {
-    state.store.lock().unwrap().discord_rpc.clone()
-}
-
-#[tauri::command]
-fn get_discord_rpc_status(state: State<'_, AppState>) -> DiscordRpcStatus {
-    state.discord_rpc.get_status()
-}
-
-#[tauri::command]
-fn save_discord_rpc_config(
-    config: DiscordRpcConfig,
-    state: State<'_, AppState>,
-) -> Result<DiscordRpcStatus, String> {
-    {
-        let mut store = state.store.lock().unwrap();
-        store.discord_rpc = config.clone();
-        storage::save_store(&store)?;
-    }
-    state.discord_rpc.update_config(config);
+fn get_discord_rpc_status(state: State<'_, AppState>) -> Result<DiscordRpcStatus, String> {
+    require_unlocked(&state)?;
     Ok(state.discord_rpc.get_status())
 }
 
 #[tauri::command]
-fn reconnect_discord_rpc(state: State<'_, AppState>) -> DiscordRpcStatus {
+fn reconnect_discord_rpc(state: State<'_, AppState>) -> Result<DiscordRpcStatus, String> {
+    require_unlocked(&state)?;
     state.discord_rpc.force_reconnect();
-    state.discord_rpc.get_status()
+    Ok(state.discord_rpc.get_status())
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("https://") {
-        return Err("Only https:// URLs are allowed.".to_string());
-    }
-    window_manager::open_roblox_uri(trimmed)
+fn open_external_url(url: String, state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
+    window_manager::open_https_url(&url)
 }
 
 // ─── Launching & Game Metadata Commands ──────────────────────────────────────
@@ -632,6 +752,7 @@ async fn fetch_place_info(
     place_id: String,
     state: State<'_, AppState>,
 ) -> Result<PlaceInfo, String> {
+    require_unlocked(&state)?;
     let info = roblox_api::get_place_info(&place_id).await?;
     state
         .discord_rpc
@@ -643,8 +764,12 @@ async fn fetch_place_info(
 async fn fetch_public_servers(
     place_id: String,
     cursor: Option<String>,
+    sort_order: Option<String>,
+    exclude_full: Option<bool>,
+    state: State<'_, AppState>,
 ) -> Result<ServerListPage, String> {
-    roblox_api::get_public_servers(&place_id, cursor).await
+    require_unlocked(&state)?;
+    roblox_api::get_public_servers(&place_id, cursor, sort_order, exclude_full).await
 }
 
 #[tauri::command]
@@ -652,17 +777,21 @@ async fn resolve_share_link(
     url: String,
     state: State<'_, AppState>,
 ) -> Result<ResolvedShareLink, String> {
+    require_unlocked(&state)?;
     let cookie = {
         let store = state.store.lock().unwrap();
-        store
-            .accounts
-            .iter()
-            .find(|a| a.is_valid)
-            .or_else(|| store.accounts.first())
-            .and_then(|a| dpapi::decrypt_string(&a.cookie_encrypted).ok())
-            .ok_or_else(|| {
-                "Add at least one signed-in account first to resolve Roblox share links.".to_string()
-            })?
+        Zeroizing::new(
+            store
+                .accounts
+                .iter()
+                .find(|a| a.is_valid)
+                .or_else(|| store.accounts.first())
+                .and_then(|a| dpapi::decrypt_string(&a.cookie_encrypted).ok())
+                .ok_or_else(|| {
+                    "Add at least one signed-in account first to resolve Roblox share links."
+                        .to_string()
+                })?,
+        )
     };
 
     roblox_api::resolve_share_link(&url, &cookie).await
@@ -674,11 +803,15 @@ async fn launch_accounts(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<LaunchProgressEvent>, String> {
+    require_unlocked(&state)?;
+
     if req.account_ids.is_empty() {
         return Err("Select at least one account to launch.".to_string());
     }
 
-    let (auto_close, auto_tag, default_rejoin, default_delay, randomize_btid, multi_enabled) = {
+    state.launch_cancel.store(false, Ordering::SeqCst);
+
+    let (auto_close, auto_tag, default_rejoin, default_delay, multi_enabled) = {
         let mut store = state.store.lock().unwrap();
         store.settings.last_place_id = req.place_id.clone();
         store.settings.last_job_id = req.job_id.clone().unwrap_or_default();
@@ -690,7 +823,6 @@ async fn launch_accounts(
             store.settings.auto_tag_window_title,
             store.settings.auto_rejoin_enabled,
             store.settings.launch_delay_ms,
-            store.settings.randomize_browser_tracker,
             store.settings.multi_roblox_enabled,
         )
     };
@@ -738,8 +870,9 @@ async fn launch_accounts(
         .map(|s| s.to_string());
 
     if let Some(share_url) = share_candidate {
-        let first_cookie = dpapi::decrypt_string(&selected[0].2)?;
+        let first_cookie = Zeroizing::new(dpapi::decrypt_string(&selected[0].2)?);
         let resolved = roblox_api::resolve_share_link(&share_url, &first_cookie).await?;
+        drop(first_cookie);
         place_input = resolved.place_id.clone();
         priv_input = resolved.link_code.or(resolved.access_code);
     }
@@ -754,6 +887,20 @@ async fn launch_accounts(
     let mut results = Vec::new();
 
     for (idx, (acc_id, username, enc_cookie)) in selected.into_iter().enumerate() {
+        if state.launch_cancel.load(Ordering::SeqCst) {
+            let cancel_evt = LaunchProgressEvent {
+                account_id: acc_id,
+                username: username.clone(),
+                index: idx + 1,
+                total,
+                status: "cancelled".to_string(),
+                message: format!("Cancelled launch for @{}", username),
+            };
+            let _ = app.emit("launch-progress", &cancel_evt);
+            results.push(cancel_evt);
+            continue;
+        }
+
         if auto_close {
             let _ = state.multi_engine.sweep_singleton_handles();
         }
@@ -770,11 +917,14 @@ async fn launch_accounts(
 
         let pids_before: HashSet<u32> = window_manager::list_roblox_pids().into_iter().collect();
 
-        let step_result: Result<(), String> = async {
-            let cookie = dpapi::decrypt_string(&enc_cookie)?;
+        let step_result: Result<(), ApiError> = async {
+            let cookie =
+                Zeroizing::new(dpapi::decrypt_string(&enc_cookie).map_err(ApiError::Transient)?);
             let ticket = roblox_api::get_auth_ticket(&cookie).await?;
-            let uri = roblox_api::build_roblox_launch_uri(&ticket, &target, randomize_btid);
-            window_manager::open_roblox_uri(&uri)?;
+            drop(cookie);
+            let uri = roblox_api::build_roblox_launch_uri(&ticket, &target)
+                .map_err(ApiError::Transient)?;
+            window_manager::open_roblox_uri(&uri).map_err(ApiError::Transient)?;
             Ok(())
         }
         .await;
@@ -811,32 +961,51 @@ async fn launch_accounts(
                     message: format!("Launched @{} into Place {}", username, target.place_id),
                 }
             }
-            Err(err) => LaunchProgressEvent {
-                account_id: acc_id.clone(),
-                username: username.clone(),
-                index: idx + 1,
-                total,
-                status: "error".to_string(),
-                message: err,
-            },
+            Err(err) => {
+                if err.is_auth_failure() {
+                    let mut store = state.store.lock().unwrap();
+                    if let Some(a) = store.accounts.iter_mut().find(|a| a.id == acc_id) {
+                        a.is_valid = false;
+                        let _ = storage::save_store(&store);
+                    }
+                }
+                LaunchProgressEvent {
+                    account_id: acc_id.clone(),
+                    username: username.clone(),
+                    index: idx + 1,
+                    total,
+                    status: "error".to_string(),
+                    message: err.into_message(),
+                }
+            }
         };
 
         let _ = app.emit("launch-progress", &done_evt);
         results.push(done_evt);
 
         if idx + 1 < total && delay_ms > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            let mut remaining = delay_ms;
+            while remaining > 0 {
+                if state.launch_cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let step = remaining.min(100);
+                tokio::time::sleep(Duration::from_millis(step)).await;
+                remaining -= step;
+            }
         }
     }
 
+    state.launch_cancel.store(false, Ordering::SeqCst);
     Ok(results)
 }
 
 // ─── Presets & Settings Commands ─────────────────────────────────────────────
 
 #[tauri::command]
-fn get_settings(state: State<'_, AppState>) -> AppSettings {
-    state.store.lock().unwrap().settings.clone()
+fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    require_unlocked(&state)?;
+    Ok(state.store.lock().unwrap().settings.clone())
 }
 
 #[tauri::command]
@@ -844,8 +1013,11 @@ fn save_settings(
     settings: AppSettings,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, String> {
+    require_unlocked(&state)?;
     let multi_enabled = settings.multi_roblox_enabled;
+    let hotkeys_enabled = settings.global_hotkeys_enabled;
     state.multi_engine.set_enabled(multi_enabled);
+    hotkeys::set_hotkeys_enabled(hotkeys_enabled);
     let mut store = state.store.lock().unwrap();
     store.settings = settings.clone();
     storage::save_store(&store)?;
@@ -853,8 +1025,9 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn list_presets(state: State<'_, AppState>) -> Vec<GamePreset> {
-    state.store.lock().unwrap().presets.clone()
+fn list_presets(state: State<'_, AppState>) -> Result<Vec<GamePreset>, String> {
+    require_unlocked(&state)?;
+    Ok(state.store.lock().unwrap().presets.clone())
 }
 
 #[tauri::command]
@@ -866,13 +1039,14 @@ fn save_preset(
     icon_url: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<GamePreset, String> {
+    require_unlocked(&state)?;
     let preset = GamePreset {
         id: Uuid::new_v4().to_string(),
         name: name.trim().to_string(),
         place_id: place_id.trim().to_string(),
         job_id: job_id.filter(|s| !s.trim().is_empty()),
         private_server_link: private_server_link.filter(|s| !s.trim().is_empty()),
-        icon_url,
+        icon_url: roblox_api::sanitize_asset_url(icon_url),
     };
     let mut store = state.store.lock().unwrap();
     store.presets.push(preset.clone());
@@ -882,6 +1056,7 @@ fn save_preset(
 
 #[tauri::command]
 fn remove_preset(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
     let mut store = state.store.lock().unwrap();
     store.presets.retain(|p| p.id != id);
     storage::save_store(&store)
@@ -890,12 +1065,14 @@ fn remove_preset(id: String, state: State<'_, AppState>) -> Result<(), String> {
 // ─── Window, Monitor & Watchdog Commands ─────────────────────────────────────
 
 #[tauri::command]
-fn list_monitors() -> Vec<MonitorInfo> {
-    window_manager::list_monitors()
+fn list_monitors(state: State<'_, AppState>) -> Result<Vec<MonitorInfo>, String> {
+    require_unlocked(&state)?;
+    Ok(window_manager::list_monitors())
 }
 
 #[tauri::command]
-fn list_roblox_instances(state: State<'_, AppState>) -> Vec<RobloxInstanceInfo> {
+fn list_roblox_instances(state: State<'_, AppState>) -> Result<Vec<RobloxInstanceInfo>, String> {
+    require_unlocked(&state)?;
     let mut instances = window_manager::list_roblox_instances();
     let mut guarded = 0usize;
     for inst in &mut instances {
@@ -909,10 +1086,9 @@ fn list_roblox_instances(state: State<'_, AppState>) -> Vec<RobloxInstanceInfo> 
             }
         }
     }
-    let total_accounts = state.store.lock().unwrap().accounts.len();
     let multi_on = state.multi_engine.get_status().enabled;
-    state.sync_discord_presence(instances.len(), guarded, total_accounts, multi_on);
-    instances
+    state.sync_discord_presence(instances.len(), guarded, multi_on);
+    Ok(instances)
 }
 
 #[tauri::command]
@@ -921,6 +1097,7 @@ fn set_instance_auto_rejoin(
     enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
+    require_unlocked(&state)?;
     if state.watchdog.set_auto_rejoin_for_pid(pid, enabled) {
         Ok(enabled)
     } else {
@@ -929,34 +1106,44 @@ fn set_instance_auto_rejoin(
 }
 
 #[tauri::command]
-fn focus_roblox_window(hwnd: usize) -> Result<(), String> {
+fn focus_roblox_window(hwnd: usize, state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
     window_manager::focus_window(hwnd)
 }
 
 #[tauri::command]
-fn minimize_roblox_window(hwnd: usize) -> Result<(), String> {
+fn minimize_roblox_window(hwnd: usize, state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
     window_manager::minimize_window(hwnd)
 }
 
 #[tauri::command]
-fn rename_roblox_window(hwnd: usize, title: String) -> Result<(), String> {
+fn rename_roblox_window(
+    hwnd: usize,
+    title: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    require_unlocked(&state)?;
     window_manager::set_window_title(hwnd, &title)
 }
 
 #[tauri::command]
 fn close_roblox_instance(pid: u32, state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
     state.watchdog.mark_manually_closed(pid);
     window_manager::close_process(pid)
 }
 
 #[tauri::command]
 fn close_all_roblox_instances(state: State<'_, AppState>) -> Result<usize, String> {
+    require_unlocked(&state)?;
     state.watchdog.clear_all();
     window_manager::close_all_roblox()
 }
 
 #[tauri::command]
-fn minimize_all_roblox_instances() -> Result<usize, String> {
+fn minimize_all_roblox_instances(state: State<'_, AppState>) -> Result<usize, String> {
+    require_unlocked(&state)?;
     window_manager::minimize_all_roblox()
 }
 
@@ -967,15 +1154,20 @@ fn arrange_roblox_windows(
     monitor_index: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<usize, String> {
+    require_unlocked(&state)?;
     let mon_idx = monitor_index.unwrap_or_else(|| {
-        state.store.lock().unwrap().settings.preferred_monitor_index
+        state
+            .store
+            .lock()
+            .unwrap()
+            .settings
+            .preferred_monitor_index
     });
     window_manager::arrange_windows(&mode, custom_cols.unwrap_or(0), mon_idx)
 }
 
 // ─── App Entrypoint & Tray Setup ─────────────────────────────────────────────
 
-#[cfg(windows)]
 fn focus_existing_app_instance() -> bool {
     use windows::core::w;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -985,7 +1177,8 @@ fn focus_existing_app_instance() -> bool {
     };
 
     unsafe {
-        if let Ok(h) = CreateMutexW(None, false, w!("XernityMultiple_SingleInstance_Mutex")) {
+        if let Ok(h) = CreateMutexW(None, false, w!("Local\\XernityMultiple_SingleInstance_Mutex"))
+        {
             if !h.is_invalid() && GetLastError() == ERROR_ALREADY_EXISTS {
                 if let Ok(hwnd) = FindWindowW(None, w!("XernityMultiple")) {
                     if !hwnd.is_invalid() {
@@ -1003,12 +1196,6 @@ fn focus_existing_app_instance() -> bool {
     false
 }
 
-#[cfg(not(windows))]
-fn focus_existing_app_instance() -> bool {
-    false
-}
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if focus_existing_app_instance() {
         return;
@@ -1019,13 +1206,16 @@ pub fn run() {
         let _ = std::fs::write(&log_path, format!("PANIC: {}\n", info));
     }));
 
+    // Sweep any orphaned temporary login browser profiles left by prior crashes
+    browser_login::sweep_stale_login_sessions();
+
     let loaded_store = storage::load_store();
     let multi_engine = MultiRobloxEngine::new();
     if loaded_store.settings.multi_roblox_enabled {
         multi_engine.set_enabled(true);
     }
     let starts_unlocked = !loaded_store.app_lock.enabled;
-    let discord_rpc = DiscordRpcManager::new(loaded_store.discord_rpc.clone());
+    let discord_rpc = DiscordRpcManager::new();
 
     let app_state = AppState {
         store: Mutex::new(loaded_store),
@@ -1033,6 +1223,8 @@ pub fn run() {
         watchdog: WatchdogTracker::new(),
         discord_rpc,
         unlocked: AtomicBool::new(starts_unlocked),
+        launch_cancel: AtomicBool::new(false),
+        unlock_guard: Mutex::new(UnlockRateLimit::default()),
     };
 
     tauri::Builder::default()
@@ -1045,8 +1237,11 @@ pub fn run() {
             hotkeys::start_global_hotkeys(handle.clone());
 
             // Setup Windows System Tray
-            let show_item = MenuItem::with_id(app, "show", "Show XernityMultiple", true, None::<&str>)?;
+            let show_item =
+                MenuItem::with_id(app, "show", "Show XernityMultiple", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
+            let toggle_multi_item =
+                MenuItem::with_id(app, "toggle_multi", "Toggle Multi-Roblox", true, None::<&str>)?;
             let grid_item = MenuItem::with_id(
                 app,
                 "arrange_grid",
@@ -1068,17 +1263,27 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let close_all_item = MenuItem::with_id(
+                app,
+                "close_all",
+                "Terminate All Roblox",
+                true,
+                None::<&str>,
+            )?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit XernityMultiple", true, None::<&str>)?;
+            let quit_item =
+                MenuItem::with_id(app, "quit", "Quit XernityMultiple", true, None::<&str>)?;
 
             let tray_menu = Menu::with_items(
                 app,
                 &[
                     &show_item,
                     &sep1,
+                    &toggle_multi_item,
                     &grid_item,
                     &min_item,
                     &unlock_item,
+                    &close_all_item,
                     &sep2,
                     &quit_item,
                 ],
@@ -1095,6 +1300,14 @@ pub fn run() {
                             let _ = win.show();
                             let _ = win.set_focus();
                         }
+                    }
+                    "toggle_multi" => {
+                        let state = app.state::<AppState>();
+                        let next_enabled = !state.multi_engine.get_status().enabled;
+                        state.multi_engine.set_enabled(next_enabled);
+                        let mut store = state.store.lock().unwrap();
+                        store.settings.multi_roblox_enabled = next_enabled;
+                        let _ = storage::save_store(&store);
                     }
                     "arrange_grid" => {
                         let mon_idx = app
@@ -1114,6 +1327,11 @@ pub fn run() {
                             .state::<AppState>()
                             .multi_engine
                             .sweep_singleton_handles();
+                    }
+                    "close_all" => {
+                        let state = app.state::<AppState>();
+                        state.watchdog.clear_all();
+                        let _ = window_manager::close_all_roblox();
                     }
                     "quit" => {
                         app.exit(0);
@@ -1162,6 +1380,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_app_version,
             get_app_lock_status,
             unlock_app,
             lock_app_now,
@@ -1169,6 +1388,9 @@ pub fn run() {
             get_multi_roblox_status,
             toggle_multi_roblox,
             sweep_singleton_handles,
+            check_roblox_install,
+            check_latest_release,
+            cancel_batch_launch,
             list_accounts,
             add_account_by_cookie,
             bulk_import_cookies,
@@ -1178,9 +1400,7 @@ pub fn run() {
             refresh_accounts_status,
             export_encrypted_backup,
             import_encrypted_backup,
-            get_discord_rpc_config,
             get_discord_rpc_status,
-            save_discord_rpc_config,
             reconnect_discord_rpc,
             open_external_url,
             fetch_place_info,

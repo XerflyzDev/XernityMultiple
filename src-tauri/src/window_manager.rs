@@ -1,4 +1,31 @@
 use serde::Serialize;
+use std::ffi::c_void;
+use std::path::PathBuf;
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, BOOL, FILETIME, HANDLE, HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,13 +58,175 @@ pub struct MonitorInfo {
     pub height: i32,
 }
 
-#[cfg(windows)]
-pub fn list_monitors() -> Vec<MonitorInfo> {
-    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
-    use windows::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
-    };
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RobloxInstallStatus {
+    pub installed: bool,
+    pub updating: bool,
+    pub message: String,
+}
 
+/// Verifies that an open process handle belongs to `RobloxPlayerBeta.exe`.
+fn is_handle_roblox_process(hproc: HANDLE) -> bool {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            hproc,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+    };
+    if !ok || len == 0 {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    path.to_ascii_lowercase().ends_with("\\robloxplayerbeta.exe")
+}
+
+/// Validates that `hwnd_val` is an existing window owned by a verified `RobloxPlayerBeta.exe` process.
+fn verify_roblox_hwnd(hwnd_val: usize) -> Result<HWND, String> {
+    if hwnd_val == 0 {
+        return Err("Window handle not available yet".to_string());
+    }
+    let hwnd = HWND(hwnd_val as *mut c_void);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return Err("Window handle is no longer valid".to_string());
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return Err("Unable to resolve owning process for window".to_string());
+        }
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .map_err(|_| "Refused window operation: unable to verify owning process".to_string())?;
+        let is_roblox = is_handle_roblox_process(hproc);
+        let _ = CloseHandle(hproc);
+        if !is_roblox {
+            return Err("Refused window operation: target window is not Roblox".to_string());
+        }
+    }
+    Ok(hwnd)
+}
+
+fn is_process_running(target_exe: &str) -> bool {
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe_name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if exe_name.eq_ignore_ascii_case(target_exe) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+fn has_roblox_protocol_registry() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Classes\roblox-player\shell\open\command"),
+            0,
+            KEY_READ,
+            &mut hkey,
+        );
+        if status.is_err() {
+            return false;
+        }
+        let mut data_len = 0u32;
+        let query_ok = RegQueryValueExW(
+            hkey,
+            PCWSTR::null(),
+            None,
+            None,
+            None,
+            Some(&mut data_len),
+        )
+        .is_ok()
+            && data_len > 2;
+        let _ = RegCloseKey(hkey);
+        query_ok
+    }
+}
+
+fn has_roblox_local_executable() -> bool {
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let versions_dir = PathBuf::from(local_app_data).join("Roblox").join("Versions");
+    let Ok(entries) = std::fs::read_dir(versions_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if entry.path().join("RobloxPlayerBeta.exe").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn check_roblox_install() -> RobloxInstallStatus {
+    let updating = is_process_running("RobloxPlayerInstaller.exe");
+    let has_protocol = has_roblox_protocol_registry();
+    let has_exe = has_roblox_local_executable();
+    let installed = has_protocol && has_exe;
+
+    if updating {
+        RobloxInstallStatus {
+            installed: has_protocol || has_exe,
+            updating: true,
+            message: "Roblox is currently updating (RobloxPlayerInstaller.exe is running). Wait for the update to finish before launching.".to_string(),
+        }
+    } else if installed {
+        RobloxInstallStatus {
+            installed: true,
+            updating: false,
+            message: "Roblox Player is installed and ready.".to_string(),
+        }
+    } else if has_protocol || has_exe {
+        RobloxInstallStatus {
+            installed: true,
+            updating: false,
+            message: if has_protocol {
+                "Roblox protocol handler detected (ready to launch).".to_string()
+            } else {
+                "Roblox executable detected, but protocol handler may need repair.".to_string()
+            },
+        }
+    } else {
+        RobloxInstallStatus {
+            installed: false,
+            updating: false,
+            message: "Roblox Player is not installed or the roblox-player protocol is missing. Install Roblox from roblox.com first.".to_string(),
+        }
+    }
+}
+
+pub fn list_monitors() -> Vec<MonitorInfo> {
     const MONITORINFOF_PRIMARY: u32 = 1;
 
     struct MonCtx {
@@ -50,35 +239,30 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
         _rect: *mut RECT,
         lparam: LPARAM,
     ) -> BOOL {
-        let ctx = &mut *(lparam.0 as *mut MonCtx);
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-        if GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut _ as *mut _).as_bool() {
-            let work = info.monitorInfo.rcWork;
-            let is_primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
-            let dev_len = info
-                .szDevice
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(info.szDevice.len());
-            let raw_name = String::from_utf16_lossy(&info.szDevice[..dev_len]);
-            let clean_name = raw_name.trim_start_matches(r"\\.\").to_string();
-            let idx = ctx.list.len();
-            let w = work.right - work.left;
-            let h = work.bottom - work.top;
-            ctx.list.push(MonitorInfo {
-                index: idx,
-                name: if is_primary {
-                    format!("Monitor {} (Primary · {}×{})", idx + 1, w, h)
-                } else {
-                    format!("Monitor {} ({} · {}×{})", idx + 1, clean_name, w, h)
-                },
-                is_primary,
-                x: work.left,
-                y: work.top,
-                width: w,
-                height: h,
-            });
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ctx = &mut *(lparam.0 as *mut MonCtx);
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(hmon, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool()
+            {
+                let work = info.monitorInfo.rcWork;
+                let is_primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                let idx = ctx.list.len();
+                let w = work.right - work.left;
+                let h = work.bottom - work.top;
+                ctx.list.push(MonitorInfo {
+                    index: idx,
+                    name: String::new(),
+                    is_primary,
+                    x: work.left,
+                    y: work.top,
+                    width: w,
+                    height: h,
+                });
+            }
+        }));
+        if res.is_err() {
+            return BOOL(0);
         }
         BOOL(1)
     }
@@ -107,19 +291,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
     ctx.list
 }
 
-#[cfg(not(windows))]
-pub fn list_monitors() -> Vec<MonitorInfo> {
-    Vec::new()
-}
-
-#[cfg(windows)]
 pub fn list_roblox_pids() -> Vec<u32> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
-
     let mut pids = Vec::new();
     unsafe {
         if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
@@ -149,28 +321,8 @@ pub fn list_roblox_pids() -> Vec<u32> {
     pids
 }
 
-#[cfg(not(windows))]
-pub fn list_roblox_pids() -> Vec<u32> {
-    Vec::new()
-}
-
-#[cfg(windows)]
 pub fn list_roblox_instances() -> Vec<RobloxInstanceInfo> {
     use std::collections::HashMap;
-    use windows::Win32::Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, RECT};
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-    use windows::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible,
-    };
 
     struct ProcMeta {
         memory_mb: f64,
@@ -268,56 +420,64 @@ pub fn list_roblox_instances() -> Vec<RobloxInstanceInfo> {
     }
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = &mut *(lparam.0 as *mut EnumCtx);
-        if !IsWindowVisible(hwnd).as_bool() {
-            return BOOL(1);
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if let Some(meta) = ctx.procs.get(&pid) {
-            let mut title_buf = [0u16; 256];
-            let len = GetWindowTextW(hwnd, &mut title_buf);
-            let title = if len > 0 {
-                String::from_utf16_lossy(&title_buf[..len as usize])
-            } else {
-                "Roblox".to_string()
-            };
-
-            let mut rect = RECT::default();
-            let _ = GetWindowRect(hwnd, &mut rect);
-            let w = rect.right - rect.left;
-            let h = rect.bottom - rect.top;
-
-            let is_min = IsIconic(hwnd).as_bool();
-            if !is_min && (w < 100 || h < 80) {
-                return BOOL(1);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ctx = &mut *(lparam.0 as *mut EnumCtx);
+            if !IsWindowVisible(hwnd).as_bool() {
+                return;
             }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if let Some(meta) = ctx.procs.get(&pid) {
+                let mut title_buf = [0u16; 256];
+                let len = GetWindowTextW(hwnd, &mut title_buf);
+                let title = if len > 0 {
+                    String::from_utf16_lossy(&title_buf[..len as usize])
+                } else {
+                    "Roblox".to_string()
+                };
 
-            let replace = match ctx.found.get(&pid) {
-                None => true,
-                Some(prev) => (w * h) > (prev.width * prev.height),
-            };
-            if replace {
-                ctx.found.insert(
-                    pid,
-                    RobloxInstanceInfo {
+                let mut rect = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut rect);
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+
+                let is_min = IsIconic(hwnd).as_bool();
+                if !is_min && (w < 100 || h < 80) {
+                    return;
+                }
+
+                let replace = match ctx.found.get(&pid) {
+                    None => true,
+                    Some(prev) => {
+                        (w as i64).saturating_mul(h as i64)
+                            > (prev.width as i64).saturating_mul(prev.height as i64)
+                    }
+                };
+                if replace {
+                    ctx.found.insert(
                         pid,
-                        hwnd: hwnd.0 as usize,
-                        title,
-                        memory_mb: meta.memory_mb,
-                        uptime_sec: meta.uptime_sec,
-                        x: rect.left,
-                        y: rect.top,
-                        width: w,
-                        height: h,
-                        is_minimized: is_min,
-                        account_id: None,
-                        username: None,
-                        auto_rejoin: false,
-                        relaunch_count: 0,
-                    },
-                );
+                        RobloxInstanceInfo {
+                            pid,
+                            hwnd: hwnd.0 as usize,
+                            title,
+                            memory_mb: meta.memory_mb,
+                            uptime_sec: meta.uptime_sec,
+                            x: rect.left,
+                            y: rect.top,
+                            width: w,
+                            height: h,
+                            is_minimized: is_min,
+                            account_id: None,
+                            username: None,
+                            auto_rejoin: false,
+                            relaunch_count: 0,
+                        },
+                    );
+                }
             }
+        }));
+        if res.is_err() {
+            return BOOL(0);
         }
         BOOL(1)
     }
@@ -359,23 +519,8 @@ pub fn list_roblox_instances() -> Vec<RobloxInstanceInfo> {
     result
 }
 
-#[cfg(not(windows))]
-pub fn list_roblox_instances() -> Vec<RobloxInstanceInfo> {
-    Vec::new()
-}
-
-#[cfg(windows)]
 pub fn focus_window(hwnd_val: usize) -> Result<(), String> {
-    use std::ffi::c_void;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
-    };
-
-    if hwnd_val == 0 {
-        return Err("Window handle not available yet".to_string());
-    }
-    let hwnd = HWND(hwnd_val as *mut c_void);
+    let hwnd = verify_roblox_hwnd(hwnd_val)?;
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -387,54 +532,44 @@ pub fn focus_window(hwnd_val: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
 pub fn minimize_window(hwnd_val: usize) -> Result<(), String> {
-    use std::ffi::c_void;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_MINIMIZE};
-
     if hwnd_val == 0 {
         return Ok(());
     }
+    let hwnd = verify_roblox_hwnd(hwnd_val)?;
     unsafe {
-        let _ = ShowWindow(HWND(hwnd_val as *mut c_void), SW_MINIMIZE);
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
     }
     Ok(())
 }
 
-#[cfg(windows)]
 pub fn set_window_title(hwnd_val: usize, title: &str) -> Result<(), String> {
-    use std::ffi::c_void;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
-
-    if hwnd_val == 0 {
-        return Err("Window handle not available".to_string());
-    }
+    let hwnd = verify_roblox_hwnd(hwnd_val)?;
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        SetWindowTextW(HWND(hwnd_val as *mut c_void), PCWSTR(wide.as_ptr()))
+        SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()))
             .map_err(|e| format!("Failed to set window title: {}", e))?;
     }
     Ok(())
 }
 
-#[cfg(windows)]
 pub fn close_process(pid: u32) -> Result<(), String> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-
     unsafe {
-        let hproc = OpenProcess(PROCESS_TERMINATE, false, pid)
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, pid)
             .map_err(|e| format!("Failed to open PID {}: {}", pid, e))?;
+        if !is_handle_roblox_process(hproc) {
+            let _ = CloseHandle(hproc);
+            return Err(format!(
+                "Refused to terminate PID {}: process is not RobloxPlayerBeta.exe",
+                pid
+            ));
+        }
         let res = TerminateProcess(hproc, 0);
         let _ = CloseHandle(hproc);
         res.map_err(|e| format!("Failed to terminate PID {}: {}", pid, e))
     }
 }
 
-#[cfg(windows)]
 pub fn close_all_roblox() -> Result<usize, String> {
     let instances = list_roblox_instances();
     let mut closed = 0;
@@ -446,28 +581,45 @@ pub fn close_all_roblox() -> Result<usize, String> {
     Ok(closed)
 }
 
-#[cfg(windows)]
 pub fn minimize_all_roblox() -> Result<usize, String> {
     let instances = list_roblox_instances();
     let mut count = 0;
     for inst in instances {
-        if inst.hwnd != 0 {
-            let _ = minimize_window(inst.hwnd);
+        if inst.hwnd != 0 && minimize_window(inst.hwnd).is_ok() {
             count += 1;
         }
     }
     Ok(count)
 }
 
-#[cfg(windows)]
-pub fn arrange_windows(mode: &str, custom_cols: u32, monitor_index: usize) -> Result<usize, String> {
-    use std::ffi::c_void;
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE,
-        SWP_NOZORDER, SW_RESTORE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    };
+/// Computes DPI-accurate invisible window frame borders using DWM extended frame bounds.
+/// Falls back to `(0, 0, 0, 0)` if DWM attributes are unavailable.
+fn query_dwm_border_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
+    let mut win_rect = RECT::default();
+    let mut frame_rect = RECT::default();
+    unsafe {
+        if GetWindowRect(hwnd, &mut win_rect).is_err() {
+            return (0, 0, 0, 0);
+        }
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut frame_rect as *mut RECT as *mut c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_err()
+        {
+            return (0, 0, 0, 0);
+        }
+    }
+    let left = (frame_rect.left - win_rect.left).clamp(0, 32);
+    let top = (frame_rect.top - win_rect.top).clamp(0, 32);
+    let right = (win_rect.right - frame_rect.right).clamp(0, 32);
+    let bottom = (win_rect.bottom - frame_rect.bottom).clamp(0, 32);
+    (left, top, right, bottom)
+}
 
+pub fn arrange_windows(mode: &str, custom_cols: u32, monitor_index: usize) -> Result<usize, String> {
     let instances: Vec<RobloxInstanceInfo> = list_roblox_instances()
         .into_iter()
         .filter(|i| i.hwnd != 0)
@@ -519,10 +671,10 @@ pub fn arrange_windows(mode: &str, custom_cols: u32, monitor_index: usize) -> Re
     }
 
     let cols: usize = match mode {
-        "side_by_side" => n.max(1),
+        "side_by_side" => n.clamp(1, 16),
         "grid_2x2" => 2,
         "grid_3x2" => 3,
-        "custom" if custom_cols > 0 => custom_cols as usize,
+        "custom" if custom_cols > 0 => custom_cols.clamp(1, 16) as usize,
         _ => {
             if n == 1 {
                 1
@@ -540,21 +692,23 @@ pub fn arrange_windows(mode: &str, custom_cols: u32, monitor_index: usize) -> Re
     let cell_w = screen_w / (cols as i32);
     let cell_h = screen_h / (rows as i32);
 
-    let pad_x = 7;
-    let pad_bottom = 7;
-
     for (i, inst) in instances.iter().enumerate() {
         let col = (i % cols) as i32;
         let row = (i / cols) as i32;
 
-        let x = screen_x + col * cell_w - pad_x;
-        let y = screen_y + row * cell_h;
-        let w = cell_w + pad_x * 2;
-        let h = cell_h + pad_bottom;
-
         let hwnd = HWND(inst.hwnd as *mut c_void);
         unsafe {
             let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+
+        let (pad_left, pad_top, pad_right, pad_bottom) = query_dwm_border_insets(hwnd);
+
+        let x = screen_x + col * cell_w - pad_left;
+        let y = screen_y + row * cell_h - pad_top;
+        let w = cell_w + pad_left + pad_right;
+        let h = cell_h + pad_top + pad_bottom;
+
+        unsafe {
             let _ = SetWindowPos(
                 hwnd,
                 HWND::default(),
@@ -570,45 +724,58 @@ pub fn arrange_windows(mode: &str, custom_cols: u32, monitor_index: usize) -> Re
     Ok(n)
 }
 
-#[cfg(windows)]
-pub fn open_roblox_uri(uri: &str) -> Result<(), String> {
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let wide_uri: Vec<u16> = uri.encode_utf16().chain(std::iter::once(0)).collect();
+fn shell_execute_open(target: &str, err_context: &str) -> Result<(), String> {
+    let wide_target: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let res = unsafe {
         ShellExecuteW(
             None,
             w!("open"),
-            PCWSTR(wide_uri.as_ptr()),
+            PCWSTR(wide_target.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
     };
     if (res.0 as isize) <= 32 {
-        return Err(format!(
-            "Failed to launch Roblox protocol (code {}). Is Roblox Player installed?",
-            res.0 as isize
-        ));
+        return Err(format!("{} (code {})", err_context, res.0 as isize));
     }
     Ok(())
 }
 
-#[cfg(not(windows))]
-pub fn focus_window(_hwnd: usize) -> Result<(), String> { Ok(()) }
-#[cfg(not(windows))]
-pub fn minimize_window(_hwnd: usize) -> Result<(), String> { Ok(()) }
-#[cfg(not(windows))]
-pub fn set_window_title(_hwnd: usize, _title: &str) -> Result<(), String> { Ok(()) }
-#[cfg(not(windows))]
-pub fn close_process(_pid: u32) -> Result<(), String> { Ok(()) }
-#[cfg(not(windows))]
-pub fn close_all_roblox() -> Result<usize, String> { Ok(0) }
-#[cfg(not(windows))]
-pub fn minimize_all_roblox() -> Result<usize, String> { Ok(0) }
-#[cfg(not(windows))]
-pub fn arrange_windows(_mode: &str, _custom_cols: u32, _monitor_index: usize) -> Result<usize, String> { Ok(0) }
-#[cfg(not(windows))]
-pub fn open_roblox_uri(_uri: &str) -> Result<(), String> { Ok(()) }
+pub fn open_roblox_uri(uri: &str) -> Result<(), String> {
+    if !uri.starts_with("roblox-player:") {
+        return Err("Refused to launch URI: must begin with roblox-player:".to_string());
+    }
+    if uri.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err("Refused to launch URI: contains invalid control characters".to_string());
+    }
+    shell_execute_open(
+        uri,
+        "Failed to launch Roblox protocol. Is Roblox Player installed?",
+    )
+}
+
+pub fn open_https_url(raw_url: &str) -> Result<(), String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err("Invalid URL.".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "Malformed URL.".to_string())?;
+    if parsed.scheme() != "https" {
+        return Err("Only https:// URLs are allowed.".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URLs with embedded credentials are not allowed.".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
+        .ok_or_else(|| "URL is missing a host.".to_string())?;
+
+    const ALLOWED_HOSTS: &[&str] = &["github.com", "discord.com", "www.roblox.com", "roblox.com"];
+    if !ALLOWED_HOSTS.contains(&host.as_str()) {
+        return Err(format!("External host '{}' is not on the allowlist.", host));
+    }
+
+    shell_execute_open(parsed.as_str(), "Failed to open external URL")
+}

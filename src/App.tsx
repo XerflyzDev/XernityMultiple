@@ -8,13 +8,14 @@ import type {
   AppSettings,
   BulkImportProgress,
   BulkImportResult,
-  DiscordRpcConfig,
   DiscordRpcStatus,
   GamePreset,
   LaunchProgressEvent,
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
+  ReleaseUpdateInfo,
+  RobloxInstallStatus,
   RobloxInstanceInfo,
   WatchdogEvent,
 } from "./types";
@@ -40,22 +41,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   globalHotkeysEnabled: true,
   preferredMonitorIndex: 0,
   launchDelayMs: 4000,
-  defaultGridCols: 0,
-  randomizeBrowserTracker: true,
   lastPlaceId: "",
   lastJobId: "",
   lastPrivateServerLink: "",
-};
-
-const DEFAULT_DISCORD_RPC: DiscordRpcConfig = {
-  enabled: true,
-  clientId: "1580542544121438255",
-  showInstanceCount: true,
-  showGameName: true,
-  showElapsedTime: true,
-  showGithubButton: true,
-  customDetails: "",
-  customState: "",
 };
 
 export const App: React.FC = () => {
@@ -76,12 +64,15 @@ export const App: React.FC = () => {
     localStorage.setItem("xernity-theme", theme);
   }, [theme]);
 
-  const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: true });
+  const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.4.0");
+  const [updateInfo, setUpdateInfo] = useState<ReleaseUpdateInfo | null>(null);
+  const [robloxInstall, setRobloxInstall] = useState<RobloxInstallStatus | null>(null);
+  const [checkingRobloxInstall, setCheckingRobloxInstall] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>("accounts");
   const [multiStatus, setMultiStatus] = useState<MultiRobloxStatus | null>(null);
-  const [discordConfig, setDiscordConfig] = useState<DiscordRpcConfig>(DEFAULT_DISCORD_RPC);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus | null>(null);
   const [accounts, setAccounts] = useState<AccountPublic[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -105,11 +96,16 @@ export const App: React.FC = () => {
   const [refreshingAccounts, setRefreshingAccounts] = useState(false);
   const [sweeping, setSweeping] = useState(false);
   const [launching, setLaunching] = useState(false);
+  const [cancellingLaunch, setCancellingLaunch] = useState(false);
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null);
+  const [launchErrors, setLaunchErrors] = useState<LaunchProgressEvent[]>([]);
   const [bulkProgress, setBulkProgress] = useState<BulkImportProgress | null>(null);
   const [loginWindowOpen, setLoginWindowOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounter = useRef(0);
+  const releaseCheckedRef = useRef(false);
+
+  const isUnlocked = bootLoaded && (!appLock.enabled || appLock.unlocked);
 
   const pushToast = useCallback(
     (message: string, tone: "info" | "success" | "error" = "info") => {
@@ -135,22 +131,30 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const checkRobloxInstall = useCallback(async () => {
+    setCheckingRobloxInstall(true);
+    try {
+      const st = await api.checkRobloxInstall();
+      setRobloxInstall(st);
+    } catch {
+      // ignore pre-flight check errors
+    } finally {
+      setCheckingRobloxInstall(false);
+    }
+  }, []);
+
   const hydrateData = useCallback(async () => {
     try {
-      const [st, accs, prs, sets, insts, mons, lockSt, rpcCfg, rpcSt] = await Promise.all([
+      const [st, accs, prs, sets, insts, mons, rpcSt] = await Promise.all([
         api.getMultiRobloxStatus(),
         api.listAccounts(),
         api.listPresets(),
         api.getSettings(),
         api.listRobloxInstances(),
         api.listMonitors(),
-        api.getAppLockStatus(),
-        api.getDiscordRpcConfig(),
         api.getDiscordRpcStatus(),
       ]);
-      setAppLock(lockSt);
       setMultiStatus(st);
-      setDiscordConfig(rpcCfg);
       setDiscordStatus(rpcSt);
       setAccounts(accs);
       setPresets(prs);
@@ -165,92 +169,155 @@ export const App: React.FC = () => {
       setAutoRejoinLaunch(sets.autoRejoinEnabled ?? false);
     } catch (err) {
       pushToast(`Initialization failed: ${err}`, "error");
-    } finally {
-      setBootLoaded(true);
     }
-  }, [pushToast]);
 
-  useEffect(() => {
-    hydrateData();
-  }, [hydrateData]);
+    // Non-blocking Roblox installation pre-flight check
+    checkRobloxInstall();
 
-  // Poll running Roblox instances every 2s
-  useEffect(() => {
-    const timer = setInterval(() => {
-      refreshInstances();
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [refreshInstances]);
+    // Non-blocking GitHub release check (once per session)
+    if (!releaseCheckedRef.current) {
+      releaseCheckedRef.current = true;
+      api
+        .checkLatestRelease()
+        .then((info) => setUpdateInfo(info))
+        .catch(() => {
+          // ignore network/rate-limit errors
+        });
+    }
+  }, [pushToast, checkRobloxInstall]);
 
-  // Tauri event subscriptions
+  // Step 1: Verify lock status & version BEFORE rendering shell or hydrating any data
   useEffect(() => {
-    const unsubs: (() => void)[] = [];
+    let cancelled = false;
     (async () => {
       try {
-        unsubs.push(
-          await listen<LaunchProgressEvent>("launch-progress", (evt) => {
-            setLaunchProgress(evt.payload);
-          })
-        );
-        unsubs.push(
-          await listen<BulkImportProgress>("bulk-import-progress", (evt) => {
-            setBulkProgress(evt.payload);
-          })
-        );
-        unsubs.push(
-          await listen<WatchdogEvent>("watchdog-event", (evt) => {
-            const w = evt.payload;
-            if (w.status === "rejoining") {
-              pushToast(w.message, "info");
-            } else if (w.status === "rejoined") {
-              pushToast(w.message, "success");
-              refreshInstances();
-            } else if (w.status === "error") {
-              pushToast(w.message, "error");
-            } else if (w.status === "tagged") {
-              refreshInstances();
-            }
-          })
-        );
-        unsubs.push(
-          await listen<{ action: string; message: string }>("hotkey-triggered", (evt) => {
-            pushToast(evt.payload.message, "info");
-            refreshInstances();
-          })
-        );
-        unsubs.push(
-          await listen<AccountPublic>("login-captured", (evt) => {
-            setLoginWindowOpen(false);
-            const captured = evt.payload;
-            setAccounts((prev) => {
-              const exists = prev.some((a) => a.id === captured.id);
-              return exists
-                ? prev.map((a) => (a.id === captured.id ? captured : a))
-                : [...prev, captured];
+        const [lockSt, ver] = await Promise.all([
+          api.getAppLockStatus(),
+          api.getAppVersion().catch(() => "1.4.0"),
+        ]);
+        if (cancelled) return;
+        setAppLock(lockSt);
+        setAppVersion(ver);
+      } catch (err) {
+        if (!cancelled) {
+          pushToast(`Startup check failed: ${err}`, "error");
+        }
+      } finally {
+        if (!cancelled) {
+          setBootLoaded(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pushToast]);
+
+  // Step 2: Hydrate all application data ONLY once unlocked
+  useEffect(() => {
+    if (!isUnlocked) return;
+    hydrateData();
+  }, [isUnlocked, hydrateData]);
+
+  // Poll running Roblox instances every 2s ONLY while unlocked and window is visible
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      refreshInstances();
+    }, 2000);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        refreshInstances();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [isUnlocked, refreshInstances]);
+
+  // Tauri event subscriptions (active only while unlocked)
+  useEffect(() => {
+    if (!isUnlocked) return;
+    let disposed = false;
+    const unsubs: (() => void)[] = [];
+    const register = async <T,>(
+      event: string,
+      handler: (evt: { payload: T }) => void
+    ) => {
+      const unsub = await listen<T>(event, handler);
+      if (disposed) {
+        unsub();
+      } else {
+        unsubs.push(unsub);
+      }
+    };
+
+    (async () => {
+      try {
+        await register<LaunchProgressEvent>("launch-progress", (evt) => {
+          const payload = evt.payload;
+          setLaunchProgress(payload);
+          if (payload.status === "error") {
+            setLaunchErrors((prev) => {
+              const key = `${payload.accountId}:${payload.index}`;
+              if (prev.some((e) => `${e.accountId}:${e.index}` === key)) {
+                return prev;
+              }
+              return [...prev, payload];
             });
-            pushToast(`Signed in and added @${captured.username}`, "success");
-          })
-        );
-        unsubs.push(
-          await listen("login-window-closed", () => {
-            setLoginWindowOpen(false);
-          })
-        );
-        unsubs.push(
-          await listen<{ message: string }>("login-error", (evt) => {
-            setLoginWindowOpen(false);
-            pushToast(evt.payload.message, "error");
-          })
-        );
+          }
+        });
+        await register<BulkImportProgress>("bulk-import-progress", (evt) => {
+          setBulkProgress(evt.payload);
+        });
+        await register<WatchdogEvent>("watchdog-event", (evt) => {
+          const w = evt.payload;
+          if (w.status === "rejoining") {
+            pushToast(w.message, "info");
+          } else if (w.status === "rejoined") {
+            pushToast(w.message, "success");
+            refreshInstances();
+          } else if (w.status === "error") {
+            pushToast(w.message, "error");
+          } else if (w.status === "tagged") {
+            refreshInstances();
+          }
+        });
+        await register<{ action: string; message: string }>("hotkey-triggered", (evt) => {
+          pushToast(evt.payload.message, "info");
+          refreshInstances();
+        });
+        await register<AccountPublic>("login-captured", (evt) => {
+          setLoginWindowOpen(false);
+          const captured = evt.payload;
+          setAccounts((prev) => {
+            const exists = prev.some((a) => a.id === captured.id);
+            return exists
+              ? prev.map((a) => (a.id === captured.id ? captured : a))
+              : [...prev, captured];
+          });
+          pushToast(`Signed in and added @${captured.username}`, "success");
+        });
+        await register("login-window-closed", () => {
+          setLoginWindowOpen(false);
+        });
+        await register<{ message: string }>("login-error", (evt) => {
+          setLoginWindowOpen(false);
+          pushToast(evt.payload.message, "error");
+        });
       } catch {
         // ignore if not in Tauri runtime
       }
     })();
 
     return () => {
+      disposed = true;
       unsubs.forEach((u) => u());
     };
-  }, [pushToast, refreshInstances]);
+  }, [isUnlocked, pushToast, refreshInstances]);
 
   // Handlers
   const handleUnlock = async (password: string) => {
@@ -491,7 +558,9 @@ export const App: React.FC = () => {
     }
 
     setLaunching(true);
+    setCancellingLaunch(false);
     setLaunchProgress(null);
+    setLaunchErrors([]);
     try {
       const res = await api.launchAccounts({
         accountIds: ids,
@@ -502,12 +571,23 @@ export const App: React.FC = () => {
         autoRejoin: autoRejoinLaunch,
       });
       const okCount = res.filter((r) => r.status === "launched").length;
-      const errCount = res.filter((r) => r.status === "error").length;
-      if (errCount === 0) {
+      const errEvents = res.filter((r) => r.status === "error");
+      const cancelledCount = res.filter((r) => r.status === "cancelled").length;
+      if (errEvents.length > 0) {
+        setLaunchErrors(errEvents);
+      }
+      if (cancelledCount > 0) {
+        pushToast(
+          `Batch launch cancelled: ${okCount} launched, ${cancelledCount} cancelled${
+            errEvents.length > 0 ? `, ${errEvents.length} failed` : ""
+          }.`,
+          errEvents.length > 0 ? "error" : "info"
+        );
+      } else if (errEvents.length === 0) {
         pushToast(`Launched ${okCount} Roblox client(s) successfully.`, "success");
       } else {
         pushToast(
-          `Launched ${okCount}, failed ${errCount}. Check the progress bar for details.`,
+          `Launched ${okCount}, failed ${errEvents.length}. Check the error summary below for details.`,
           "error"
         );
       }
@@ -516,6 +596,26 @@ export const App: React.FC = () => {
       pushToast(String(err), "error");
     } finally {
       setLaunching(false);
+      setCancellingLaunch(false);
+    }
+  };
+
+  const handleCancelLaunch = async () => {
+    setCancellingLaunch(true);
+    try {
+      await api.cancelBatchLaunch();
+      pushToast("Cancelling remaining batch launches...", "info");
+    } catch (err) {
+      pushToast(String(err), "error");
+      setCancellingLaunch(false);
+    }
+  };
+
+  const handleOpenUpdateUrl = async (url: string) => {
+    try {
+      await api.openExternalUrl(url);
+    } catch (err) {
+      pushToast(String(err), "error");
     }
   };
 
@@ -600,45 +700,21 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveDiscordRpc = async (cfg: DiscordRpcConfig) => {
-    try {
-      const st = await api.saveDiscordRpcConfig(cfg);
-      setDiscordConfig(cfg);
-      setDiscordStatus(st);
-      pushToast(
-        cfg.enabled ? "Discord Rich Presence saved" : "Discord Rich Presence disabled",
-        "success"
-      );
-      setTimeout(async () => {
-        try {
-          setDiscordStatus(await api.getDiscordRpcStatus());
-        } catch {
-          // ignore
-        }
-      }, 1500);
-    } catch (err) {
-      pushToast(String(err), "error");
-    }
-  };
-
   const handleReconnectDiscordRpc = async () => {
     try {
       const st = await api.reconnectDiscordRpc();
       setDiscordStatus(st);
       pushToast("Triggered Discord RPC reconnect", "info");
-      setTimeout(async () => {
-        try {
-          setDiscordStatus(await api.getDiscordRpcStatus());
-        } catch {
-          // ignore
-        }
-      }, 1800);
     } catch (err) {
       pushToast(String(err), "error");
     }
   };
 
-  if (bootLoaded && appLock.enabled && !appLock.unlocked) {
+  if (!bootLoaded) {
+    return <div className="h-screen w-screen bg-background" />;
+  }
+
+  if (appLock.enabled && !appLock.unlocked) {
     return <LockScreen onUnlock={handleUnlock} />;
   }
 
@@ -650,6 +726,9 @@ export const App: React.FC = () => {
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
+        appVersion={appVersion}
+        updateInfo={updateInfo}
+        onOpenUpdateUrl={handleOpenUpdateUrl}
         multiStatus={multiStatus}
         onToggleMulti={handleToggleMulti}
         onSweepHandles={handleSweepHandles}
@@ -670,6 +749,10 @@ export const App: React.FC = () => {
         {activeTab === "accounts" && (
           <AccountsView
             accounts={accounts}
+            instances={instances}
+            robloxInstall={robloxInstall}
+            checkingRobloxInstall={checkingRobloxInstall}
+            onCheckRobloxInstall={checkRobloxInstall}
             selectedIds={selectedIds}
             onToggleSelect={(id) =>
               setSelectedIds((prev) => {
@@ -708,7 +791,11 @@ export const App: React.FC = () => {
             onApplyPreset={handleApplyPreset}
             onSaveCurrentPreset={handleSavePreset}
             launching={launching}
+            cancellingLaunch={cancellingLaunch}
             launchProgress={launchProgress}
+            launchErrors={launchErrors}
+            onDismissLaunchErrors={() => setLaunchErrors([])}
+            onCancelLaunch={handleCancelLaunch}
             onLaunchSelected={(override) => handleLaunch(override)}
             loginWindowOpen={loginWindowOpen}
           />
@@ -801,12 +888,9 @@ export const App: React.FC = () => {
             settings={settings}
             monitors={monitors}
             appLock={appLock}
-            discordConfig={discordConfig}
             discordStatus={discordStatus}
             onSave={handleSaveSettings}
-            onSaveDiscordRpc={handleSaveDiscordRpc}
             onReconnectDiscordRpc={handleReconnectDiscordRpc}
-            onOpenExternal={(url) => api.openExternalUrl(url).catch(() => {})}
             onConfigureAppLock={handleConfigureAppLock}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}

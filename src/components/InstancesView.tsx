@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   LayoutGrid,
   Columns2,
@@ -60,6 +60,13 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   const [renamingHwnd, setRenamingHwnd] = useState<number | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [customCols, setCustomCols] = useState(2);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
+
+  useEffect(() => {
+    if (instances.length === 0 && confirmCloseAll) {
+      setConfirmCloseAll(false);
+    }
+  }, [instances.length, confirmCloseAll]);
 
   const totalRamMb = instances.reduce((acc, i) => acc + i.memoryMb, 0);
 
@@ -104,15 +111,38 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
             <Minimize2 className="w-3.5 h-3.5" />
             Minimize All
           </button>
-          <button
-            type="button"
-            disabled={instances.length === 0}
-            onClick={onCloseAll}
-            className="h-8 px-3 rounded-md bg-destructive/10 hover:bg-destructive hover:text-destructive-foreground border border-destructive/35 text-[12px] font-medium text-destructive flex items-center gap-1.5 transition-colors disabled:opacity-40"
-          >
-            <XOctagon className="w-3.5 h-3.5" />
-            Terminate All
-          </button>
+          {confirmCloseAll ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmCloseAll(false);
+                  onCloseAll();
+                }}
+                className="h-8 px-3 rounded-md bg-destructive hover:opacity-90 text-destructive-foreground text-[12px] font-medium flex items-center gap-1.5 transition-opacity"
+              >
+                <XOctagon className="w-3.5 h-3.5" />
+                Confirm Terminate ({instances.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmCloseAll(false)}
+                className="h-8 px-2.5 rounded-md bg-secondary hover:bg-accent border border-border text-[12px] text-secondary-foreground transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={instances.length === 0}
+              onClick={() => setConfirmCloseAll(true)}
+              className="h-8 px-3 rounded-md bg-destructive/10 hover:bg-destructive hover:text-destructive-foreground border border-destructive/35 text-[12px] font-medium text-destructive flex items-center gap-1.5 transition-colors disabled:opacity-40"
+            >
+              <XOctagon className="w-3.5 h-3.5" />
+              Terminate All
+            </button>
+          )}
         </div>
       </header>
 

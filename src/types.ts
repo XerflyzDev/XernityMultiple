@@ -2,7 +2,6 @@ export interface MultiRobloxStatus {
   enabled: boolean;
   mutexHeld: boolean;
   eventHeld: boolean;
-  lastHandlesClosed: number;
   message: string;
 }
 
@@ -39,8 +38,6 @@ export interface AppSettings {
   globalHotkeysEnabled: boolean;
   preferredMonitorIndex: number;
   launchDelayMs: number;
-  defaultGridCols: number;
-  randomizeBrowserTracker: boolean;
   lastPlaceId: string;
   lastJobId: string;
   lastPrivateServerLink: string;
@@ -112,7 +109,7 @@ export interface LaunchProgressEvent {
   username: string;
   index: number;
   total: number;
-  status: "launching" | "launched" | "error";
+  status: "launching" | "launched" | "error" | "cancelled";
   message: string;
 }
 
@@ -153,22 +150,24 @@ export interface BackupImportSummary {
   presetsImported: number;
 }
 
-export interface DiscordRpcConfig {
-  enabled: boolean;
-  clientId: string;
-  showInstanceCount: boolean;
-  showGameName: boolean;
-  showElapsedTime: boolean;
-  showGithubButton: boolean;
-  customDetails: string;
-  customState: string;
-}
-
 export interface DiscordRpcStatus {
   enabled: boolean;
   connected: boolean;
-  state: "disabled" | "missing_client_id" | "waiting" | "connected" | "error";
+  state: "waiting" | "connected" | "error";
   message: string;
   detailsPreview: string;
   statePreview: string;
+}
+
+export interface RobloxInstallStatus {
+  installed: boolean;
+  updating: boolean;
+  message: string;
+}
+
+export interface ReleaseUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
 }

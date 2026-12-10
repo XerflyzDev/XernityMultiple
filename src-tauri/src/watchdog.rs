@@ -1,12 +1,16 @@
 use crate::dpapi;
-use crate::roblox_api::{self, ParsedLaunchTarget};
+use crate::roblox_api::{self, ApiError, ParsedLaunchTarget};
+use crate::storage;
 use crate::window_manager;
 use crate::AppState;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use zeroize::Zeroizing;
+
+const MAX_REJOIN_FAILURES: u32 = 5;
 
 #[derive(Debug, Clone)]
 pub struct TrackedSession {
@@ -16,6 +20,7 @@ pub struct TrackedSession {
     pub target: ParsedLaunchTarget,
     pub auto_rejoin: bool,
     pub relaunch_count: u32,
+    pub consecutive_failures: u32,
     pub last_launch: Instant,
     pub tagged_window: bool,
 }
@@ -30,23 +35,82 @@ pub struct WatchdogEvent {
     pub message: String,
 }
 
+#[derive(Default)]
+struct ClaimQueue {
+    next_seq: u64,
+    pending: VecDeque<u64>,
+}
+
 pub struct WatchdogTracker {
     /// Active PID -> TrackedSession
     sessions: Mutex<HashMap<u32, TrackedSession>>,
+    /// Serializes PID claiming across concurrent launches so two launches never swap PIDs
+    claim_queue: Mutex<ClaimQueue>,
 }
 
 impl WatchdogTracker {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            claim_queue: Mutex::new(ClaimQueue::default()),
         }
     }
 
-    pub fn register_pid(&self, session: TrackedSession) {
+    pub fn enqueue_claim(&self) -> u64 {
+        let mut q = self.claim_queue.lock().unwrap();
+        q.next_seq = q.next_seq.wrapping_add(1).max(1);
+        let seq = q.next_seq;
+        q.pending.push_back(seq);
+        seq
+    }
+
+    pub fn cancel_pending_claim(&self, seq: u64) {
+        let mut q = self.claim_queue.lock().unwrap();
+        q.pending.retain(|&s| s != seq);
+    }
+
+    /// Atomically checks if `seq` is at the front of the launch queue and claims the first
+    /// untracked `RobloxPlayerBeta.exe` PID not in `known_pids_before`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_claim_pid(
+        &self,
+        seq: u64,
+        known_pids_before: &HashSet<u32>,
+        account_id: &str,
+        username: &str,
+        target: &ParsedLaunchTarget,
+        auto_rejoin: bool,
+        relaunch_count: u32,
+    ) -> Option<u32> {
+        let mut q = self.claim_queue.lock().unwrap();
+        if q.pending.front().copied() != Some(seq) {
+            return None;
+        }
+
+        let current = window_manager::list_roblox_pids();
         let mut map = self.sessions.lock().unwrap();
-        // Remove stale entries for the same account_id
-        map.retain(|_, s| s.account_id != session.account_id);
-        map.insert(session.pid, session);
+        let new_pid = current
+            .into_iter()
+            .find(|pid| !known_pids_before.contains(pid) && !map.contains_key(pid))?;
+
+        // Remove any stale entries for the same account_id
+        map.retain(|_, s| s.account_id != account_id);
+        map.insert(
+            new_pid,
+            TrackedSession {
+                pid: new_pid,
+                account_id: account_id.to_string(),
+                username: username.to_string(),
+                target: target.clone(),
+                auto_rejoin,
+                relaunch_count,
+                consecutive_failures: 0,
+                last_launch: Instant::now(),
+                tagged_window: false,
+            },
+        );
+        q.pending.pop_front();
+        Some(new_pid)
     }
 
     pub fn get_by_pid(&self, pid: u32) -> Option<TrackedSession> {
@@ -57,9 +121,22 @@ impl WatchdogTracker {
         let mut map = self.sessions.lock().unwrap();
         if let Some(s) = map.get_mut(&pid) {
             s.auto_rejoin = enabled;
+            if enabled {
+                s.consecutive_failures = 0;
+            }
             return true;
         }
         false
+    }
+
+    pub fn record_rejoin_failure(&self, pid: u32) -> u32 {
+        let mut map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get_mut(&pid) {
+            s.consecutive_failures = s.consecutive_failures.saturating_add(1);
+            s.last_launch = Instant::now();
+            return s.consecutive_failures;
+        }
+        MAX_REJOIN_FAILURES
     }
 
     pub fn mark_manually_closed(&self, pid: u32) {
@@ -82,7 +159,9 @@ impl WatchdogTracker {
 }
 
 /// Watches for a newly spawned `RobloxPlayerBeta.exe` PID after launching `username`,
-/// binds it in `WatchdogTracker`, and auto-tags its window title to `@{username} — Roblox`.
+/// binds it in `WatchdogTracker` in serialized FIFO order, and auto-tags its window title
+/// to `@{username} — Roblox`.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_pid_attacher(
     app: AppHandle,
     known_pids_before: HashSet<u32>,
@@ -93,44 +172,48 @@ pub fn spawn_pid_attacher(
     auto_tag: bool,
     relaunch_count: u32,
 ) {
+    let claim_seq = {
+        let state = app.state::<AppState>();
+        state.watchdog.enqueue_claim()
+    };
+
     tokio::spawn(async move {
         let mut bound_pid: Option<u32> = None;
 
         // Wait up to 25 seconds for RobloxPlayerBeta.exe to spawn
         for _ in 0..50 {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let current = window_manager::list_roblox_pids();
-            let already_tracked: HashSet<u32> = {
-                let state = app.state::<AppState>();
-                state
-                    .watchdog
-                    .snapshot()
-                    .into_iter()
-                    .map(|s| s.pid)
-                    .collect()
-            };
-
-            if let Some(&new_pid) = current
-                .iter()
-                .find(|pid| !known_pids_before.contains(pid) && !already_tracked.contains(pid))
-            {
-                bound_pid = Some(new_pid);
-                let state = app.state::<AppState>();
-                state.watchdog.register_pid(TrackedSession {
-                    pid: new_pid,
-                    account_id: account_id.clone(),
-                    username: username.clone(),
-                    target: target.clone(),
-                    auto_rejoin,
-                    relaunch_count,
-                    last_launch: Instant::now(),
-                    tagged_window: false,
-                });
+            let state = app.state::<AppState>();
+            if let Some(pid) = state.watchdog.try_claim_pid(
+                claim_seq,
+                &known_pids_before,
+                &account_id,
+                &username,
+                &target,
+                auto_rejoin,
+                relaunch_count,
+            ) {
+                bound_pid = Some(pid);
                 break;
             }
         }
 
         let Some(pid) = bound_pid else {
+            let state = app.state::<AppState>();
+            state.watchdog.cancel_pending_claim(claim_seq);
+            let _ = app.emit(
+                "watchdog-event",
+                WatchdogEvent {
+                    account_id,
+                    username: username.clone(),
+                    place_id: target.place_id,
+                    status: "error".to_string(),
+                    message: format!(
+                        "Timed out waiting for Roblox client to start for @{}",
+                        username
+                    ),
+                },
+            );
             return;
         };
 
@@ -180,7 +263,6 @@ pub fn start_watchdog_loop(app: AppHandle) {
             // Keep Discord Rich Presence live even when minimized to System Tray
             {
                 let state = app.state::<AppState>();
-                let total_accounts = state.store.lock().unwrap().accounts.len();
                 let multi_on = state.multi_engine.get_status().enabled;
                 let guarded_count = tracked
                     .iter()
@@ -188,23 +270,16 @@ pub fn start_watchdog_loop(app: AppHandle) {
                     .count();
                 let prev = state.discord_rpc.get_status();
                 if prev.enabled {
-                    state.sync_discord_presence(
-                        alive_pids.len(),
-                        guarded_count,
-                        total_accounts,
-                        multi_on,
-                    );
+                    state.sync_discord_presence(alive_pids.len(), guarded_count, multi_on);
                 }
             }
 
-            let (global_auto_rejoin, auto_close, auto_tag, randomize_btid) = {
+            let (auto_close, auto_tag) = {
                 let state = app.state::<AppState>();
                 let st = state.store.lock().unwrap();
                 (
-                    st.settings.auto_rejoin_enabled,
                     st.settings.auto_close_singleton_handles,
                     st.settings.auto_tag_window_title,
-                    st.settings.randomize_browser_tracker,
                 )
             };
 
@@ -226,17 +301,14 @@ pub fn start_watchdog_loop(app: AppHandle) {
                     continue;
                 }
 
-                // Process has exited! Remove stale PID entry first
-                {
+                // Respect per-instance auto_rejoin setting strictly
+                if !sess.auto_rejoin {
                     let state = app.state::<AppState>();
                     state.watchdog.mark_manually_closed(sess.pid);
-                }
-
-                if !(sess.auto_rejoin || global_auto_rejoin) {
                     continue;
                 }
 
-                // Cooldown guard so we don't spin-loop if launch fails immediately
+                // Cooldown guard so we don't spin-loop; keep session guarded until cooldown expires
                 if sess.last_launch.elapsed() < Duration::from_secs(18) {
                     continue;
                 }
@@ -252,6 +324,8 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 };
 
                 let Some(enc_cookie) = enc_cookie else {
+                    let state = app.state::<AppState>();
+                    state.watchdog.mark_manually_closed(sess.pid);
                     continue;
                 };
 
@@ -277,18 +351,25 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 let pids_before: HashSet<u32> =
                     window_manager::list_roblox_pids().into_iter().collect();
 
-                let relaunch_res: Result<(), String> = async {
-                    let cookie = dpapi::decrypt_string(&enc_cookie)?;
+                let relaunch_res: Result<(), ApiError> = async {
+                    let cookie = Zeroizing::new(
+                        dpapi::decrypt_string(&enc_cookie).map_err(ApiError::Transient)?,
+                    );
                     let ticket = roblox_api::get_auth_ticket(&cookie).await?;
-                    let uri =
-                        roblox_api::build_roblox_launch_uri(&ticket, &sess.target, randomize_btid);
-                    window_manager::open_roblox_uri(&uri)?;
+                    drop(cookie);
+                    let uri = roblox_api::build_roblox_launch_uri(&ticket, &sess.target)
+                        .map_err(ApiError::Transient)?;
+                    window_manager::open_roblox_uri(&uri).map_err(ApiError::Transient)?;
                     Ok(())
                 }
                 .await;
 
                 match relaunch_res {
                     Ok(()) => {
+                        {
+                            let state = app.state::<AppState>();
+                            state.watchdog.mark_manually_closed(sess.pid);
+                        }
                         let next_count = sess.relaunch_count + 1;
                         spawn_pid_attacher(
                             app.clone(),
@@ -314,7 +395,19 @@ pub fn start_watchdog_loop(app: AppHandle) {
                             },
                         );
                     }
-                    Err(e) => {
+                    Err(ApiError::AuthFailed(e)) => {
+                        // Confirmed expired/invalid cookie: flip account is_valid = false and stop retrying
+                        {
+                            let state = app.state::<AppState>();
+                            state.watchdog.mark_manually_closed(sess.pid);
+                            let mut store = state.store.lock().unwrap();
+                            if let Some(acc) =
+                                store.accounts.iter_mut().find(|a| a.id == sess.account_id)
+                            {
+                                acc.is_valid = false;
+                                let _ = storage::save_store(&store);
+                            }
+                        }
                         let _ = app.emit(
                             "watchdog-event",
                             WatchdogEvent {
@@ -323,11 +416,49 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                 place_id: sess.target.place_id.clone(),
                                 status: "error".to_string(),
                                 message: format!(
-                                    "Auto-Rejoin failed for @{}: {}",
+                                    "Auto-Rejoin stopped for @{} (re-login required): {}",
                                     sess.username, e
                                 ),
                             },
                         );
+                    }
+                    Err(ApiError::Transient(e)) => {
+                        let failures = {
+                            let state = app.state::<AppState>();
+                            state.watchdog.record_rejoin_failure(sess.pid)
+                        };
+                        if failures >= MAX_REJOIN_FAILURES {
+                            let state = app.state::<AppState>();
+                            state.watchdog.mark_manually_closed(sess.pid);
+                            let _ = app.emit(
+                                "watchdog-event",
+                                WatchdogEvent {
+                                    account_id: sess.account_id.clone(),
+                                    username: sess.username.clone(),
+                                    place_id: sess.target.place_id.clone(),
+                                    status: "error".to_string(),
+                                    message: format!(
+                                        "Auto-Rejoin stopped for @{} after {} consecutive failures: {}",
+                                        sess.username, failures, e
+                                    ),
+                                },
+                            );
+                        } else {
+                            // Keep session guarded and retry after cooldown
+                            let _ = app.emit(
+                                "watchdog-event",
+                                WatchdogEvent {
+                                    account_id: sess.account_id.clone(),
+                                    username: sess.username.clone(),
+                                    place_id: sess.target.place_id.clone(),
+                                    status: "error".to_string(),
+                                    message: format!(
+                                        "Auto-Rejoin failed for @{} ({}/{} — will retry): {}",
+                                        sess.username, failures, MAX_REJOIN_FAILURES, e
+                                    ),
+                                },
+                            );
+                        }
                     }
                 }
             }

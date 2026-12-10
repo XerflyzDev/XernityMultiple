@@ -20,6 +20,7 @@ import {
   FileUp,
   RotateCcw,
   Sparkles,
+  Ban,
 } from "lucide-react";
 import type {
   AccountPublic,
@@ -28,10 +29,16 @@ import type {
   GamePreset,
   LaunchProgressEvent,
   PlaceInfo,
+  RobloxInstallStatus,
+  RobloxInstanceInfo,
 } from "../types";
 
 interface AccountsViewProps {
   accounts: AccountPublic[];
+  instances: RobloxInstanceInfo[];
+  robloxInstall: RobloxInstallStatus | null;
+  checkingRobloxInstall: boolean;
+  onCheckRobloxInstall: () => Promise<void>;
   selectedIds: Set<string>;
   onToggleSelect: (id: string) => void;
   onSelectAll: (ids: string[]) => void;
@@ -64,7 +71,11 @@ interface AccountsViewProps {
   onApplyPreset: (p: GamePreset) => void;
   onSaveCurrentPreset: (name: string) => Promise<void>;
   launching: boolean;
+  cancellingLaunch: boolean;
   launchProgress: LaunchProgressEvent | null;
+  launchErrors: LaunchProgressEvent[];
+  onDismissLaunchErrors: () => void;
+  onCancelLaunch: () => Promise<void>;
   onLaunchSelected: (overrideIds?: string[]) => void;
   loginWindowOpen: boolean;
 }
@@ -117,6 +128,10 @@ function presenceLabel(acc: AccountPublic): {
 
 export const AccountsView: React.FC<AccountsViewProps> = ({
   accounts,
+  instances,
+  robloxInstall,
+  checkingRobloxInstall,
+  onCheckRobloxInstall,
   selectedIds,
   onToggleSelect,
   onSelectAll,
@@ -148,12 +163,17 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   onApplyPreset,
   onSaveCurrentPreset,
   launching,
+  cancellingLaunch,
   launchProgress,
+  launchErrors,
+  onDismissLaunchErrors,
+  onCancelLaunch,
   onLaunchSelected,
   loginWindowOpen,
 }) => {
   const [search, setSearch] = useState("");
   const [groupFilter, setGroupFilter] = useState("ALL");
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
   // Add Cookie modal state
   const [cookieModalOpen, setCookieModalOpen] = useState(false);
@@ -182,6 +202,14 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const isShareUrl =
     privateServerLink.toLowerCase().includes("roblox.com/share") ||
     placeId.toLowerCase().includes("roblox.com/share");
+
+  const runningAccountIds = useMemo(() => {
+    const set = new Set<string>();
+    instances.forEach((inst) => {
+      if (inst.accountId) set.add(inst.accountId);
+    });
+    return set;
+  }, [instances]);
 
   const groups = useMemo(() => {
     const set = new Set<string>(["Default"]);
@@ -352,6 +380,38 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         </div>
       </header>
 
+      {/* Roblox Installation Pre-Flight Warning Banner */}
+      {robloxInstall && (!robloxInstall.installed || robloxInstall.updating) && (
+        <div
+          className={`px-5 py-2.5 border-b flex items-center justify-between gap-3 shrink-0 text-[12px] ${
+            robloxInstall.updating
+              ? "bg-amber-500/10 border-amber-500/35 text-amber-500"
+              : "bg-destructive/10 border-destructive/35 text-destructive"
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="font-medium shrink-0">
+              {robloxInstall.updating
+                ? "Roblox Player is updating:"
+                : "Roblox Player not detected:"}
+            </span>
+            <span className="truncate opacity-90">{robloxInstall.message}</span>
+          </div>
+          <button
+            type="button"
+            disabled={checkingRobloxInstall}
+            onClick={onCheckRobloxInstall}
+            className="h-7 px-2.5 rounded-md bg-background/70 hover:bg-background border border-current/25 text-[11.5px] font-medium flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${checkingRobloxInstall ? "animate-spin" : ""}`}
+            />
+            {checkingRobloxInstall ? "Checking..." : "Refresh"}
+          </button>
+        </div>
+      )}
+
       {/* Account Table */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {accounts.length === 0 ? (
@@ -416,6 +476,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               {filtered.map((acc) => {
                 const checked = selectedIds.has(acc.id);
                 const status = presenceLabel(acc);
+                const isRunning = runningAccountIds.has(acc.id);
+                const isConfirmingRemove = confirmRemoveId === acc.id;
                 return (
                   <tr
                     key={acc.id}
@@ -447,8 +509,19 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           </div>
                         )}
                         <div className="min-w-0">
-                          <div className="font-medium text-foreground truncate leading-tight">
-                            {acc.displayName}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-medium text-foreground truncate leading-tight">
+                              {acc.displayName}
+                            </span>
+                            {isRunning && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10.5px] font-medium text-emerald-500 shrink-0 leading-none"
+                                title="Active RobloxPlayerBeta.exe client detected for this account"
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                Running
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11.5px] text-muted-foreground truncate leading-tight">
                             @{acc.username} ·{" "}
@@ -478,36 +551,61 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                       onClick={(e) => e.stopPropagation()}
                     >
                       <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={launching}
-                          onClick={() => onLaunchSelected([acc.id])}
-                          className="h-7 px-2.5 rounded-md bg-secondary hover:bg-primary hover:text-primary-foreground text-secondary-foreground border border-border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-45"
-                          title={`Launch ${acc.username} directly`}
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          Join
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingAcc(acc);
-                            setEditGroup(acc.group);
-                            setEditNotes(acc.notes);
-                          }}
-                          className="h-7 w-7 rounded-md hover:bg-secondary text-muted-foreground hover:text-foreground inline-flex items-center justify-center"
-                          title="Edit group & notes"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveAccount(acc.id)}
-                          className="h-7 w-7 rounded-md hover:bg-destructive/15 text-muted-foreground hover:text-destructive inline-flex items-center justify-center"
-                          title="Remove account"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {isConfirmingRemove ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setConfirmRemoveId(null);
+                                await onRemoveAccount(acc.id);
+                              }}
+                              className="h-7 px-2 rounded-md bg-destructive hover:opacity-90 text-destructive-foreground text-[11.5px] font-medium inline-flex items-center gap-1 transition-opacity"
+                              title={`Confirm removing @${acc.username}`}
+                            >
+                              Remove
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(null)}
+                              className="h-7 px-2 rounded-md bg-secondary hover:bg-accent border border-border text-secondary-foreground text-[11.5px] inline-flex items-center"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={launching}
+                              onClick={() => onLaunchSelected([acc.id])}
+                              className="h-7 px-2.5 rounded-md bg-secondary hover:bg-primary hover:text-primary-foreground text-secondary-foreground border border-border text-[11.5px] font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-45"
+                              title={`Launch ${acc.username} directly`}
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              Join
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAcc(acc);
+                                setEditGroup(acc.group);
+                                setEditNotes(acc.notes);
+                              }}
+                              className="h-7 w-7 rounded-md hover:bg-secondary text-muted-foreground hover:text-foreground inline-flex items-center justify-center"
+                              title="Edit group & notes"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveId(acc.id)}
+                              className="h-7 w-7 rounded-md hover:bg-destructive/15 text-muted-foreground hover:text-destructive inline-flex items-center justify-center"
+                              title="Remove account"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -521,29 +619,76 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
       {/* Docked Launch Bar */}
       <section className="shrink-0 border-t border-border bg-sidebar p-4 space-y-3">
         {/* Live Launch Progress Strip */}
-        {launchProgress && (
+        {(launchProgress || launching) && (
           <div
             className={`flex items-center justify-between gap-3 px-3 py-2 rounded-md border text-[12px] ${
-              launchProgress.status === "error"
+              launchProgress?.status === "error"
                 ? "bg-destructive/10 border-destructive/40 text-destructive"
                 : "bg-card border-border text-foreground"
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
-              {launchProgress.status === "launching" && (
+              {(!launchProgress || launchProgress.status === "launching") && (
                 <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               )}
-              {launchProgress.status === "launched" && (
+              {launchProgress?.status === "launched" && (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               )}
-              {launchProgress.status === "error" && (
+              {launchProgress?.status === "error" && (
                 <AlertTriangle className="w-3.5 h-3.5 text-destructive shrink-0" />
               )}
-              <span className="truncate">{launchProgress.message}</span>
+              {launchProgress?.status === "cancelled" && (
+                <Ban className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+              )}
+              <span className="truncate">
+                {launchProgress?.message || "Preparing batch launch..."}
+              </span>
             </div>
-            <span className="font-mono tabular-nums text-[11.5px] shrink-0 text-muted-foreground">
-              {launchProgress.index} / {launchProgress.total}
-            </span>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {launchProgress && (
+                <span className="font-mono tabular-nums text-[11.5px] text-muted-foreground">
+                  {launchProgress.index} / {launchProgress.total}
+                </span>
+              )}
+              {launching && (
+                <button
+                  type="button"
+                  disabled={cancellingLaunch}
+                  onClick={onCancelLaunch}
+                  className="h-6 px-2 rounded bg-destructive/15 hover:bg-destructive hover:text-destructive-foreground border border-destructive/40 text-destructive text-[11px] font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                >
+                  <Ban className="w-3 h-3" />
+                  {cancellingLaunch ? "Cancelling..." : "Cancel"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Retained Per-Account Launch Errors Summary */}
+        {launchErrors.length > 0 && (
+          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11.5px] text-destructive space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                {launchErrors.length} launch error{launchErrors.length === 1 ? "" : "s"}
+              </span>
+              <button
+                type="button"
+                onClick={onDismissLaunchErrors}
+                className="text-destructive/80 hover:text-destructive"
+                title="Dismiss launch error summary"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="max-h-20 overflow-y-auto space-y-0.5 font-mono text-[11px] leading-snug">
+              {launchErrors.map((err) => (
+                <div key={`${err.accountId}-${err.index}`} className="truncate" title={err.message}>
+                  @{err.username}: {err.message}
+                </div>
+              ))}
+            </div>
           </div>
         )}
 

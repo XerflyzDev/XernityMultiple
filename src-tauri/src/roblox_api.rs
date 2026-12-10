@@ -1,9 +1,54 @@
 use rand::Rng;
-use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RBX_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn http_client() -> Result<&'static reqwest::Client, String> {
+    if let Some(c) = HTTP_CLIENT.get() {
+        return Ok(c);
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(RBX_UA)
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+    let _ = HTTP_CLIENT.set(client);
+    HTTP_CLIENT
+        .get()
+        .ok_or_else(|| "HTTP client initialization failed".to_string())
+}
+
+#[derive(Debug, Clone)]
+pub enum ApiError {
+    AuthFailed(String),
+    Transient(String),
+}
+
+impl ApiError {
+    pub fn is_auth_failure(&self) -> bool {
+        matches!(self, ApiError::AuthFailed(_))
+    }
+
+    pub fn into_message(self) -> String {
+        match self {
+            ApiError::AuthFailed(m) | ApiError::Transient(m) => m,
+        }
+    }
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ApiError::AuthFailed(m) | ApiError::Transient(m) => write!(f, "{}", m),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +104,51 @@ pub struct ResolvedShareLink {
     pub access_code: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+}
+
+/// Returns `true` only if `url` parses as `https://` with host `thumbnails.roblox.com`
+/// or a subdomain of `.rbxcdn.com`, with no credentials or control characters.
+pub fn is_valid_roblox_asset_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c == '\0' || c.is_control()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_lc = host.to_ascii_lowercase();
+    host_lc == "thumbnails.roblox.com"
+        || (host_lc.ends_with(".rbxcdn.com") && host_lc.len() > ".rbxcdn.com".len())
+}
+
+/// Keeps `Some(url)` only when it passes `is_valid_roblox_asset_url`, stripping invalid URLs to `None`.
+pub fn sanitize_asset_url(url: Option<String>) -> Option<String> {
+    url.and_then(|u| {
+        let trimmed = u.trim().to_string();
+        if is_valid_roblox_asset_url(&trimmed) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    })
+}
+
 /// Extracts a clean `.ROBLOSECURITY` cookie from single-line or bulk formats such as:
 /// - `_|WARNING:-DO-NOT-SHARE-THIS...`
 /// - `.ROBLOSECURITY=_|WARNING:...`
@@ -83,41 +173,70 @@ pub fn sanitize_cookie(raw: &str) -> String {
     s
 }
 
-fn build_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(RBX_UA)
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| format!("HTTP client error: {}", e))
-}
-
 fn cookie_header(cookie: &str) -> Result<HeaderValue, String> {
     HeaderValue::from_str(&format!(".ROBLOSECURITY={}", cookie))
         .map_err(|_| "Cookie contains invalid characters".to_string())
 }
 
-pub async fn validate_cookie(raw_cookie: &str) -> Result<AuthenticatedUser, String> {
+fn is_valid_auth_ticket(ticket: &str) -> bool {
+    !ticket.is_empty()
+        && ticket.len() <= 2048
+        && !ticket
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '+')
+}
+
+fn is_valid_link_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 128
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn extract_link_code_from_url(parsed: &url::Url) -> Option<String> {
+    for (k, v) in parsed.query_pairs() {
+        if k.eq_ignore_ascii_case("privateServerLinkCode") || k.eq_ignore_ascii_case("linkCode") {
+            let trimmed = v.trim();
+            if is_valid_link_code(trimmed) {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub async fn validate_cookie(raw_cookie: &str) -> Result<AuthenticatedUser, ApiError> {
     let cookie = sanitize_cookie(raw_cookie);
     if cookie.len() < 30 {
-        return Err("Cookie looks too short to be a valid .ROBLOSECURITY token".to_string());
+        return Err(ApiError::AuthFailed(
+            "Cookie looks too short to be a valid .ROBLOSECURITY token".to_string(),
+        ));
     }
 
-    let client = build_client()?;
+    let client = http_client().map_err(ApiError::Transient)?;
     let mut headers = HeaderMap::new();
-    headers.insert(COOKIE, cookie_header(&cookie)?);
+    headers.insert(COOKIE, cookie_header(&cookie).map_err(ApiError::AuthFailed)?);
 
     let resp = client
         .get("https://users.roblox.com/v1/users/authenticated")
         .headers(headers)
         .send()
         .await
-        .map_err(|e| format!("Network error contacting Roblox: {}", e))?;
+        .map_err(|e| ApiError::Transient(format!("Network error contacting Roblox: {}", e)))?;
 
-    if !resp.status().is_success() {
-        return Err(format!(
+    let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err(ApiError::AuthFailed(format!(
             "Invalid or expired cookie (HTTP {})",
-            resp.status().as_u16()
-        ));
+            status
+        )));
+    }
+    if !resp.status().is_success() {
+        return Err(ApiError::Transient(format!(
+            "Roblox authentication check temporarily unavailable (HTTP {})",
+            status
+        )));
     }
 
     #[derive(Deserialize)]
@@ -128,12 +247,11 @@ pub async fn validate_cookie(raw_cookie: &str) -> Result<AuthenticatedUser, Stri
         display_name: String,
     }
 
-    let info: AuthResp = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse Roblox user response: {}", e))?;
+    let info: AuthResp = resp.json().await.map_err(|e| {
+        ApiError::Transient(format!("Failed to parse Roblox user response: {}", e))
+    })?;
 
-    let avatar_url = fetch_avatar_headshot(&client, info.id).await.ok().flatten();
+    let avatar_url = sanitize_asset_url(fetch_avatar_headshot(client, info.id).await.ok().flatten());
 
     Ok(AuthenticatedUser {
         id: info.id,
@@ -181,7 +299,7 @@ pub async fn fetch_presences(
     if user_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let client = build_client()?;
+    let client = http_client()?;
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     if let Some(c) = cookie {
@@ -234,12 +352,12 @@ pub async fn fetch_presences(
         .collect())
 }
 
-pub async fn get_auth_ticket(cookie: &str) -> Result<String, String> {
-    let client = build_client()?;
+pub async fn get_auth_ticket(cookie: &str) -> Result<String, ApiError> {
+    let client = http_client().map_err(ApiError::Transient)?;
     let url = "https://auth.roblox.com/v1/authentication-ticket";
 
     let mut headers = HeaderMap::new();
-    headers.insert(COOKIE, cookie_header(cookie)?);
+    headers.insert(COOKIE, cookie_header(cookie).map_err(ApiError::AuthFailed)?);
     headers.insert(REFERER, HeaderValue::from_static("https://www.roblox.com/"));
     headers.insert(ORIGIN, HeaderValue::from_static("https://www.roblox.com"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -251,31 +369,42 @@ pub async fn get_auth_ticket(cookie: &str) -> Result<String, String> {
         .body("")
         .send()
         .await
-        .map_err(|e| format!("Auth ticket network error: {}", e))?;
+        .map_err(|e| ApiError::Transient(format!("Auth ticket network error: {}", e)))?;
 
     if let Some(ticket) = first.headers().get("rbx-authentication-ticket") {
         if let Ok(t) = ticket.to_str() {
-            if !t.is_empty() {
+            if is_valid_auth_ticket(t) {
                 return Ok(t.to_string());
             }
         }
     }
 
-    let csrf = first
+    let first_status = first.status().as_u16();
+    let csrf = match first
         .headers()
         .get("x-csrf-token")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
-        .ok_or_else(|| {
-            format!(
-                "Failed to obtain CSRF token (HTTP {}). Cookie may be expired.",
-                first.status().as_u16()
-            )
-        })?;
+    {
+        Some(token) if !token.is_empty() => token,
+        _ => {
+            if first_status == 401 || first_status == 403 {
+                return Err(ApiError::AuthFailed(format!(
+                    "Failed to obtain CSRF token (HTTP {}). Cookie is invalid or expired.",
+                    first_status
+                )));
+            }
+            return Err(ApiError::Transient(format!(
+                "Failed to obtain CSRF token (HTTP {}).",
+                first_status
+            )));
+        }
+    };
 
     headers.insert(
         "x-csrf-token",
-        HeaderValue::from_str(&csrf).map_err(|_| "Invalid CSRF token".to_string())?,
+        HeaderValue::from_str(&csrf)
+            .map_err(|_| ApiError::Transient("Invalid CSRF token".to_string()))?,
     );
 
     let second = client
@@ -284,13 +413,20 @@ pub async fn get_auth_ticket(cookie: &str) -> Result<String, String> {
         .body("")
         .send()
         .await
-        .map_err(|e| format!("Auth ticket step 2 error: {}", e))?;
+        .map_err(|e| ApiError::Transient(format!("Auth ticket step 2 error: {}", e)))?;
 
+    let second_status = second.status().as_u16();
+    if second_status == 401 || second_status == 403 {
+        return Err(ApiError::AuthFailed(format!(
+            "Roblox rejected auth ticket request (HTTP {}). Re-login required.",
+            second_status
+        )));
+    }
     if !second.status().is_success() {
-        return Err(format!(
-            "Roblox rejected auth ticket request (HTTP {}). Re-login may be required.",
-            second.status().as_u16()
-        ));
+        return Err(ApiError::Transient(format!(
+            "Auth ticket temporarily unavailable (HTTP {}).",
+            second_status
+        )));
     }
 
     let ticket = second
@@ -298,17 +434,28 @@ pub async fn get_auth_ticket(cookie: &str) -> Result<String, String> {
         .get("rbx-authentication-ticket")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Roblox did not return an authentication ticket".to_string())?;
+        .filter(|s| is_valid_auth_ticket(s))
+        .ok_or_else(|| {
+            ApiError::Transient(
+                "Roblox did not return a valid authentication ticket".to_string(),
+            )
+        })?;
 
     Ok(ticket)
 }
 
-/// Checks if a URL is a modern Roblox share link (`roblox.com/share?code=...&type=Server`)
-/// and extracts `(code, type)`.
+/// Checks if a URL is a modern Roblox share link (`https://www.roblox.com/share?code=...&type=Server`)
+/// on a `roblox.com` host with an allowlisted `linkType`, and extracts `(code, type)`.
 pub fn extract_share_code(input: &str) -> Option<(String, String)> {
     let trimmed = input.trim();
     let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "roblox.com" && !host.ends_with(".roblox.com") {
+        return None;
+    }
     let path = parsed.path().to_ascii_lowercase();
     if !path.starts_with("/share") {
         return None;
@@ -316,10 +463,19 @@ pub fn extract_share_code(input: &str) -> Option<(String, String)> {
     let mut code = None;
     let mut link_type = "Server".to_string();
     for (k, v) in parsed.query_pairs() {
-        if k.eq_ignore_ascii_case("code") && !v.trim().is_empty() {
-            code = Some(v.trim().to_string());
+        if k.eq_ignore_ascii_case("code") {
+            let trimmed_v = v.trim();
+            if is_valid_link_code(trimmed_v) {
+                code = Some(trimmed_v.to_string());
+            }
         } else if k.eq_ignore_ascii_case("type") && !v.trim().is_empty() {
-            link_type = v.trim().to_string();
+            let canonical = match v.trim().to_ascii_lowercase().as_str() {
+                "server" => "Server",
+                "experiencedetails" => "ExperienceDetails",
+                "experience" => "Experience",
+                _ => return None,
+            };
+            link_type = canonical.to_string();
         }
     }
     code.map(|c| (c, link_type))
@@ -332,9 +488,9 @@ pub async fn resolve_share_link(
     cookie: &str,
 ) -> Result<ResolvedShareLink, String> {
     let (code, link_type) = extract_share_code(raw_url)
-        .ok_or_else(|| "Not a valid roblox.com/share?code=... link".to_string())?;
+        .ok_or_else(|| "Not a valid https://www.roblox.com/share?code=... link".to_string())?;
 
-    let client = build_client()?;
+    let client = http_client()?;
     let endpoint = "https://apis.roblox.com/sharelinks/v1/resolve-link";
     let body = serde_json::json!({
         "linkId": code,
@@ -395,20 +551,25 @@ pub async fn resolve_share_link(
     if let Some(ps) = json.get("privateServerInviteData") {
         let place_id = ps
             .get("placeId")
-            .and_then(|v| v.as_u64().map(|n| n.to_string()).or_else(|| v.as_str().map(|s| s.to_string())))
-            .ok_or_else(|| "Share link resolved without a placeId".to_string())?;
+            .and_then(|v| {
+                v.as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| v.as_str().map(|s| s.to_string()))
+            })
+            .filter(|s| !s.is_empty() && s.parse::<u64>().is_ok())
+            .ok_or_else(|| "Share link resolved without a valid placeId".to_string())?;
 
         let link_code = ps
             .get("linkCode")
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty());
+            .map(|s| s.trim().to_string())
+            .filter(|s| is_valid_link_code(s));
 
         let access_code = ps
             .get("privateServerAccessCode")
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty());
+            .map(|s| s.trim().to_string())
+            .filter(|s| is_valid_link_code(s));
 
         return Ok(ResolvedShareLink {
             place_id,
@@ -421,7 +582,12 @@ pub async fn resolve_share_link(
     if let Some(exp) = json.get("experienceInviteData") {
         if let Some(place_id) = exp
             .get("placeId")
-            .and_then(|v| v.as_u64().map(|n| n.to_string()).or_else(|| v.as_str().map(|s| s.to_string())))
+            .and_then(|v| {
+                v.as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| v.as_str().map(|s| s.to_string()))
+            })
+            .filter(|s| !s.is_empty() && s.parse::<u64>().is_ok())
         {
             return Ok(ResolvedShareLink {
                 place_id,
@@ -456,37 +622,18 @@ pub fn parse_launch_target(
                 place_id = extract_place_id(trimmed);
             }
             if let Ok(parsed) = url::Url::parse(trimmed) {
-                for (k, v) in parsed.query_pairs() {
-                    if k.eq_ignore_ascii_case("privateServerLinkCode")
-                        || k.eq_ignore_ascii_case("linkCode")
-                    {
-                        if !v.trim().is_empty() {
-                            link_code = Some(v.trim().to_string());
-                            break;
-                        }
-                    }
-                }
-            } else if trimmed
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
+                link_code = extract_link_code_from_url(&parsed);
+            } else if is_valid_link_code(trimmed) {
                 link_code = Some(trimmed.to_string());
+            } else {
+                return Err("Invalid private server link or code format.".to_string());
             }
         }
     }
 
     if link_code.is_none() {
         if let Ok(parsed) = url::Url::parse(place_input.trim()) {
-            for (k, v) in parsed.query_pairs() {
-                if k.eq_ignore_ascii_case("privateServerLinkCode")
-                    || k.eq_ignore_ascii_case("linkCode")
-                {
-                    if !v.trim().is_empty() {
-                        link_code = Some(v.trim().to_string());
-                        break;
-                    }
-                }
-            }
+            link_code = extract_link_code_from_url(&parsed);
         }
     }
 
@@ -494,9 +641,15 @@ pub fn parse_launch_target(
         "Please enter a valid Place ID (digits) or a Roblox game / private server URL.".to_string()
     })?;
 
-    let job_id = job_input
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let job_id = match job_input.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_job) => {
+            if uuid::Uuid::parse_str(raw_job).is_err() {
+                return Err("Invalid Server Job ID (expected a valid UUID).".to_string());
+            }
+            Some(raw_job.to_string())
+        }
+        None => None,
+    };
 
     Ok(ParsedLaunchTarget {
         place_id: final_place_id,
@@ -510,7 +663,7 @@ fn extract_place_id(input: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+    if trimmed.chars().all(|c| c.is_ascii_digit()) && trimmed.parse::<u64>().is_ok() {
         return Some(trimmed.to_string());
     }
     if let Ok(parsed) = url::Url::parse(trimmed) {
@@ -518,7 +671,10 @@ fn extract_place_id(input: &str) -> Option<String> {
             while let Some(seg) = segs.next() {
                 if seg.eq_ignore_ascii_case("games") || seg.eq_ignore_ascii_case("places") {
                     if let Some(id_seg) = segs.next() {
-                        if !id_seg.is_empty() && id_seg.chars().all(|c| c.is_ascii_digit()) {
+                        if !id_seg.is_empty()
+                            && id_seg.chars().all(|c| c.is_ascii_digit())
+                            && id_seg.parse::<u64>().is_ok()
+                        {
                             return Some(id_seg.to_string());
                         }
                     }
@@ -526,7 +682,11 @@ fn extract_place_id(input: &str) -> Option<String> {
             }
         }
         for (k, v) in parsed.query_pairs() {
-            if k.eq_ignore_ascii_case("placeId") && v.chars().all(|c| c.is_ascii_digit()) {
+            if k.eq_ignore_ascii_case("placeId")
+                && !v.is_empty()
+                && v.chars().all(|c| c.is_ascii_digit())
+                && v.parse::<u64>().is_ok()
+            {
                 return Some(v.to_string());
             }
         }
@@ -537,20 +697,25 @@ fn extract_place_id(input: &str) -> Option<String> {
 pub fn build_roblox_launch_uri(
     auth_ticket: &str,
     target: &ParsedLaunchTarget,
-    randomize_btid: bool,
-) -> String {
+) -> Result<String, String> {
+    if !is_valid_auth_ticket(auth_ticket) {
+        return Err("Refused to build launch URI: invalid authentication ticket.".to_string());
+    }
+    if target.place_id.is_empty() || target.place_id.parse::<u64>().is_err() {
+        return Err("Refused to build launch URI: invalid Place ID.".to_string());
+    }
+
     let launch_time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
 
-    let btid: u64 = if randomize_btid {
-        rand::thread_rng().gen_range(100_000_000_000u64..999_999_999_999u64)
-    } else {
-        55393295400
-    };
+    let btid: u64 = rand::thread_rng().gen_range(100_000_000_000u64..999_999_999_999u64);
 
     let place_launcher_url = if let Some(ref code) = target.link_code {
+        if !is_valid_link_code(code) {
+            return Err("Refused to build launch URI: invalid link code.".to_string());
+        }
         format!(
             "https://assetgame.roblox.com/game/PlaceLauncher.ashx?request=RequestPrivateGame&browserTrackerId={}&placeId={}&linkCode={}",
             btid,
@@ -558,6 +723,9 @@ pub fn build_roblox_launch_uri(
             urlencoding::encode(code)
         )
     } else if let Some(ref job) = target.job_id {
+        if uuid::Uuid::parse_str(job).is_err() {
+            return Err("Refused to build launch URI: invalid Job ID.".to_string());
+        }
         format!(
             "https://assetgame.roblox.com/game/PlaceLauncher.ashx?request=RequestGameJob&browserTrackerId={}&placeId={}&gameId={}&isPlayTogetherGame=false",
             btid,
@@ -573,16 +741,16 @@ pub fn build_roblox_launch_uri(
 
     let encoded_launcher = urlencoding::encode(&place_launcher_url);
 
-    format!(
+    Ok(format!(
         "roblox-player:1+launchmode:play+gameinfo:{}+launchtime:{}+placelauncherurl:{}+browsertrackerid:{}+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp",
         auth_ticket, launch_time, encoded_launcher, btid
-    )
+    ))
 }
 
 pub async fn get_place_info(place_input: &str) -> Result<PlaceInfo, String> {
     let place_id = extract_place_id(place_input)
         .ok_or_else(|| "Invalid Place ID or game URL".to_string())?;
-    let client = build_client()?;
+    let client = http_client()?;
 
     let uni_resp = client
         .get(format!(
@@ -647,28 +815,30 @@ pub async fn get_place_info(place_input: &str) -> Result<PlaceInfo, String> {
         .next()
         .ok_or_else(|| "Game metadata unavailable".to_string())?;
 
-    let icon_url = async {
-        let r = client
-            .get(format!(
-                "https://thumbnails.roblox.com/v1/games/icons?universeIds={}&size=150x150&format=Png&isCircular=false",
-                universe_id
-            ))
-            .send()
-            .await
-            .ok()?;
-        #[derive(Deserialize)]
-        struct IconItem {
-            #[serde(rename = "imageUrl")]
-            image_url: Option<String>,
+    let icon_url = sanitize_asset_url(
+        async {
+            let r = client
+                .get(format!(
+                    "https://thumbnails.roblox.com/v1/games/icons?universeIds={}&size=150x150&format=Png&isCircular=false",
+                    universe_id
+                ))
+                .send()
+                .await
+                .ok()?;
+            #[derive(Deserialize)]
+            struct IconItem {
+                #[serde(rename = "imageUrl")]
+                image_url: Option<String>,
+            }
+            #[derive(Deserialize)]
+            struct IconsResp {
+                data: Vec<IconItem>,
+            }
+            let parsed: IconsResp = r.json().await.ok()?;
+            parsed.data.into_iter().next().and_then(|x| x.image_url)
         }
-        #[derive(Deserialize)]
-        struct IconsResp {
-            data: Vec<IconItem>,
-        }
-        let parsed: IconsResp = r.json().await.ok()?;
-        parsed.data.into_iter().next().and_then(|x| x.image_url)
-    }
-    .await;
+        .await,
+    );
 
     Ok(PlaceInfo {
         place_id,
@@ -684,15 +854,26 @@ pub async fn get_place_info(place_input: &str) -> Result<PlaceInfo, String> {
 pub async fn get_public_servers(
     place_input: &str,
     cursor: Option<String>,
+    sort_order: Option<String>,
+    exclude_full: Option<bool>,
 ) -> Result<ServerListPage, String> {
     let place_id = extract_place_id(place_input)
         .ok_or_else(|| "Invalid Place ID".to_string())?;
-    let client = build_client()?;
+    let client = http_client()?;
+
+    let order = match sort_order.as_deref().map(str::trim) {
+        Some(s) if s.eq_ignore_ascii_case("asc") => "Asc",
+        _ => "Desc",
+    };
+    let exclude = exclude_full.unwrap_or(false);
 
     let mut url = format!(
-        "https://games.roblox.com/v1/games/{}/servers/Public?sortOrder=Desc&limit=25",
-        place_id
+        "https://games.roblox.com/v1/games/{}/servers/Public?sortOrder={}&limit=25",
+        place_id, order
     );
+    if exclude {
+        url.push_str("&excludeFullGames=true");
+    }
     if let Some(c) = cursor {
         if !c.is_empty() {
             url.push_str(&format!("&cursor={}", urlencoding::encode(&c)));
@@ -733,18 +914,86 @@ pub async fn get_public_servers(
         .await
         .map_err(|e| format!("Failed to parse server list: {}", e))?;
 
+    let servers = parsed
+        .data
+        .into_iter()
+        .map(|s| PublicServerItem {
+            id: s.id,
+            playing: s.playing.unwrap_or(0),
+            max_players: s.max_players.unwrap_or(0),
+            ping: s.ping,
+            fps: s.fps,
+        })
+        .filter(|s| !exclude || s.max_players == 0 || s.playing < s.max_players)
+        .collect();
+
     Ok(ServerListPage {
         next_page_cursor: parsed.next_page_cursor,
-        servers: parsed
-            .data
-            .into_iter()
-            .map(|s| PublicServerItem {
-                id: s.id,
-                playing: s.playing.unwrap_or(0),
-                max_players: s.max_players.unwrap_or(0),
-                ping: s.ping,
-                fps: s.fps,
-            })
-            .collect(),
+        servers,
+    })
+}
+
+fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = version.trim().trim_start_matches('v').trim_start_matches('V');
+    let core = cleaned.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub async fn check_latest_release() -> Result<ReleaseUpdateInfo, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let client = http_client()?;
+
+    let resp = client
+        .get("https://api.github.com/repos/XerflyzDev/XernityMultiple/releases/latest")
+        .header(ACCEPT, "application/vnd.github+json")
+        .header(USER_AGENT, format!("XernityMultiple/{}", current_version))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to check for updates: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Err(format!(
+            "GitHub release check failed (HTTP {})",
+            resp.status().as_u16()
+        ));
+    }
+
+    #[derive(Deserialize)]
+    struct GitHubRelease {
+        tag_name: String,
+        html_url: Option<String>,
+    }
+
+    let rel: GitHubRelease = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub release metadata: {}", e))?;
+
+    let latest_version = rel
+        .tag_name
+        .trim()
+        .trim_start_matches('v')
+        .trim_start_matches('V')
+        .to_string();
+
+    let has_update = match (parse_semver(&latest_version), parse_semver(&current_version)) {
+        (Some(latest), Some(current)) => latest > current,
+        _ => false,
+    };
+
+    let release_url = rel
+        .html_url
+        .filter(|u| u.starts_with("https://github.com/XerflyzDev/XernityMultiple/"))
+        .unwrap_or_else(|| "https://github.com/XerflyzDev/XernityMultiple/releases".to_string());
+
+    Ok(ReleaseUpdateInfo {
+        current_version,
+        latest_version,
+        has_update,
+        release_url,
     })
 }
