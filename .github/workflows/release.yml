@@ -38,11 +38,8 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build frontend (TypeScript + Vite)
-        run: npm run build
-
-      - name: Build standalone Windows executable
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+      - name: Build standalone Windows executable (Tauri v2 with embedded assets)
+        run: npm run tauri -- build --no-bundle
 
       - name: Package release artifacts and checksum
         shell: pwsh
