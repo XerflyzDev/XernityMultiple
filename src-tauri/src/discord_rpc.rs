@@ -3,8 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+pub const DEFAULT_DISCORD_CLIENT_ID: &str = "1580542544121438255";
 const DEFAULT_LARGE_IMAGE: &str =
-    "https://raw.githubusercontent.com/XerflyzDev/XernityMultiple/main/src-tauri/icons/icon.png";
+    "https://raw.githubusercontent.com/XerflyzDev/XernityMultiple/main/src-tauri/icons/icon-1024.png";
 const GITHUB_URL: &str = "https://github.com/XerflyzDev/XernityMultiple";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,8 +24,8 @@ pub struct DiscordRpcConfig {
 impl Default for DiscordRpcConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            client_id: String::new(),
+            enabled: true,
+            client_id: DEFAULT_DISCORD_CLIENT_ID.to_string(),
             show_instance_count: true,
             show_game_name: true,
             show_elapsed_time: true,
@@ -249,8 +250,12 @@ impl DiscordRpcManager {
                     continue;
                 }
 
-                let cid = cfg.client_id.trim().to_string();
-                if cid.is_empty() || !cid.chars().all(|c| c.is_ascii_digit()) || cid.len() < 15 {
+                let cid = if cfg.client_id.trim().is_empty() {
+                    DEFAULT_DISCORD_CLIENT_ID.to_string()
+                } else {
+                    cfg.client_id.trim().to_string()
+                };
+                if !cid.chars().all(|c| c.is_ascii_digit()) || cid.len() < 15 {
                     if let Some(mut p) = pipe.take() {
                         let _ = p.clear_activity();
                     }

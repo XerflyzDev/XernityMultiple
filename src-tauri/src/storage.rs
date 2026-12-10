@@ -140,10 +140,14 @@ pub fn load_store() -> AppDataStore {
     if !path.exists() {
         return AppDataStore::default();
     }
-    match fs::read_to_string(&path) {
+    let mut store: AppDataStore = match fs::read_to_string(&path) {
         Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
         Err(_) => AppDataStore::default(),
+    };
+    if store.discord_rpc.client_id.trim().is_empty() {
+        store.discord_rpc.client_id = crate::discord_rpc::DEFAULT_DISCORD_CLIENT_ID.to_string();
     }
+    store
 }
 
 pub fn save_store(store: &AppDataStore) -> Result<(), String> {

@@ -48,8 +48,8 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const DEFAULT_DISCORD_RPC: DiscordRpcConfig = {
-  enabled: false,
-  clientId: "",
+  enabled: true,
+  clientId: "1580542544121438255",
   showInstanceCount: true,
   showGameName: true,
   showElapsedTime: true,

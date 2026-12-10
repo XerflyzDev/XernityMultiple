@@ -502,13 +502,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="text"
                   value={rpcDraft.clientId}
                   onChange={(e) => setRpcDraft({ ...rpcDraft, clientId: e.target.value })}
-                  placeholder="e.g. 1234567890123456789"
+                  placeholder="1580542544121438255 (Built-in default)"
                   className="w-full h-9 px-2.5 rounded-md bg-background border border-input font-mono text-[12.5px] text-foreground placeholder:text-muted-foreground"
                 />
                 <p className="mt-1 text-[11.5px] text-muted-foreground">
-                  Create an app named <strong className="text-foreground">XernityMultiple</strong> in
-                  Discord Developer Portal and paste its numeric{" "}
-                  <strong className="text-foreground">Application ID</strong> here.
+                  Pre-configured out of the box with XernityMultiple&apos;s built-in Client ID.
+                  Leave as default or enter your own Application ID to customize the Discord app title.
                 </p>
               </div>
 

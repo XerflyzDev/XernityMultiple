@@ -119,7 +119,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 XernityMultiple
               </div>
               <div className="text-[11px] text-muted-foreground leading-tight font-mono">
-                v1.3.0
+                v1.3.1
               </div>
             </div>
           </div>
