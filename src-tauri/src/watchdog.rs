@@ -1,3 +1,4 @@
+use crate::discord_rpc;
 use crate::dpapi;
 use crate::roblox_api::{self, ApiError, ParsedLaunchTarget};
 use crate::roblox_logs;
@@ -116,6 +117,10 @@ impl WatchdogTracker {
     pub fn cancel_pending_claim(&self, seq: u64) {
         let mut q = self.claim_queue.lock().unwrap();
         q.pending.retain(|(s, _)| *s != seq);
+    }
+
+    pub fn has_pending_claims(&self) -> bool {
+        !self.claim_queue.lock().unwrap().pending.is_empty()
     }
 
     /// Atomically checks if `seq` is at the front of the launch queue and claims the first
@@ -611,6 +616,7 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 let state = app.state::<AppState>();
                 state.queue.stop();
                 state.watchdog.clear_all();
+                state.discord_rpc.set_current_game(None, None);
                 let closed = window_manager::close_all_roblox().unwrap_or(0);
                 let q_status = state.queue.status(&state.watchdog);
                 let _ = app.emit("queue-status", &q_status);
@@ -979,6 +985,7 @@ pub fn start_watchdog_loop(app: AppHandle) {
             }
 
             // 3. Network Recovery Queue Processing (`pending_rejoins`)
+            let mut launched_any_this_tick = false;
             let initial_pending = {
                 let state = app.state::<AppState>();
                 state.watchdog.snapshot_pending()
@@ -1047,8 +1054,6 @@ pub fn start_watchdog_loop(app: AppHandle) {
                             })
                             .collect()
                     };
-
-                    let mut launched_any_this_tick = false;
 
                     for item in ready_items {
                         if launched_any_this_tick && launch_delay_ms > 0 {
@@ -1154,6 +1159,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     let state = app.state::<AppState>();
                                     state.watchdog.remove_pending_by_account(&item.account_id);
                                 }
+                                discord_rpc::sync_discord_game_for_place(
+                                    app.clone(),
+                                    target.place_id.clone(),
+                                );
                                 let next_count = item.relaunch_count + 1;
                                 spawn_pid_attacher(
                                     app.clone(),
@@ -1278,11 +1287,23 @@ pub fn start_watchdog_loop(app: AppHandle) {
             }
 
             // Keep Discord Rich Presence live even when minimized to System Tray
-            {
+            let place_to_sync: Option<String> = {
                 let state = app.state::<AppState>();
                 let multi_on = state.multi_engine.get_status().enabled;
                 let summary = state.watchdog.get_watchdog_summary();
                 let prev = state.discord_rpc.get_status();
+
+                let mut pending_sync = None;
+                if alive_pids.is_empty() {
+                    if !launched_any_this_tick && !state.watchdog.has_pending_claims() {
+                        state.discord_rpc.set_current_game(None, None);
+                    }
+                } else if !state.discord_rpc.has_current_game() {
+                    if let Some(sess) = tracked.iter().find(|s| alive_pids.contains(&s.pid)) {
+                        pending_sync = Some(sess.target.place_id.clone());
+                    }
+                }
+
                 if prev.enabled {
                     state.sync_discord_presence(
                         alive_pids.len(),
@@ -1290,6 +1311,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                         multi_on,
                     );
                 }
+                pending_sync
+            };
+            if let Some(pid_to_sync) = place_to_sync {
+                discord_rpc::sync_discord_game_for_place(app.clone(), pid_to_sync);
             }
         }
     });

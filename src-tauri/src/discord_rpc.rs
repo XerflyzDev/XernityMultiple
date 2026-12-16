@@ -1,11 +1,17 @@
 use crate::roblox_api;
+use crate::storage;
+use crate::AppState;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
+
+static IN_FLIGHT_PLACE_SYNCS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
 const DISCORD_CLIENT_ID: &str = "1580542544121438255";
 const DEFAULT_LARGE_IMAGE: &str =
@@ -92,10 +98,25 @@ impl DiscordRpcManager {
     }
 
     pub fn set_current_game(&self, name: Option<String>, icon: Option<String>) {
+        let clean_name = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let clean_icon = roblox_api::sanitize_asset_url(icon);
         let mut ctx = self.context.lock().unwrap();
-        ctx.current_game_name = name;
-        ctx.current_game_icon = roblox_api::sanitize_asset_url(icon);
-        *self.dirty.lock().unwrap() = true;
+        let changed = ctx.current_game_name != clean_name || ctx.current_game_icon != clean_icon;
+        if changed {
+            ctx.current_game_name = clean_name;
+            ctx.current_game_icon = clean_icon;
+            *self.dirty.lock().unwrap() = true;
+        }
+    }
+
+    pub fn has_current_game(&self) -> bool {
+        self.context
+            .lock()
+            .unwrap()
+            .current_game_name
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
     }
 
     pub fn force_reconnect(&self) {
@@ -262,6 +283,83 @@ impl DiscordRpcManager {
             }
         });
     }
+}
+
+/// Automatically syncs Discord Rich Presence game name & icon for a launched `place_id`.
+/// Uses cached `recent_places` immediately when a real game name + icon already exist (zero latency);
+/// otherwise spawns a background task to fetch `roblox_api::get_place_info`, update Discord RPC,
+/// enrich `recent_places`, save the store, and emit `"recent-places-updated"`.
+pub fn sync_discord_game_for_place(app: AppHandle, place_id: String) {
+    let pid = place_id.trim().to_string();
+    if pid.is_empty() {
+        return;
+    }
+
+    let cached: Option<(String, Option<String>)> = {
+        let state = app.state::<AppState>();
+        let store = state.store.lock().unwrap();
+        store
+            .recent_places
+            .iter()
+            .find(|r| r.place_id == pid)
+            .and_then(|r| {
+                let name = r.name.trim();
+                let is_real_name = !name.is_empty() && !name.starts_with("Place ");
+                if is_real_name {
+                    Some((name.to_string(), r.icon_url.clone()))
+                } else {
+                    None
+                }
+            })
+    };
+
+    if let Some((name, Some(icon_url))) = cached {
+        let state = app.state::<AppState>();
+        state
+            .discord_rpc
+            .set_current_game(Some(name), Some(icon_url));
+        return;
+    } else if let Some((name, None)) = cached {
+        let state = app.state::<AppState>();
+        state.discord_rpc.set_current_game(Some(name), None);
+    }
+
+    let in_flight = IN_FLIGHT_PLACE_SYNCS.get_or_init(|| Mutex::new(HashSet::new()));
+    {
+        let mut set = in_flight.lock().unwrap();
+        if !set.insert(pid.clone()) {
+            return;
+        }
+    }
+
+    tauri::async_runtime::spawn(async move {
+        let res = roblox_api::get_place_info(&pid).await;
+        if let Some(set) = IN_FLIGHT_PLACE_SYNCS.get() {
+            set.lock().unwrap().remove(&pid);
+        }
+
+        if let Ok(info) = res {
+            let state = app.state::<AppState>();
+            state
+                .discord_rpc
+                .set_current_game(Some(info.name.clone()), info.icon_url.clone());
+
+            let updated_list = {
+                let mut store = state.store.lock().unwrap();
+                store.record_recent_place(
+                    &info.place_id,
+                    Some(info.name),
+                    info.icon_url,
+                    None,
+                    None,
+                    false,
+                );
+                let _ = storage::save_store(&store);
+                store.recent_places.clone()
+            };
+            let _ = app.emit("recent-places-updated", &updated_list);
+        }
+    });
 }
 
 // ─── Minimal Native Windows Named Pipe Discord IPC Transport ─────────────────

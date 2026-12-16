@@ -84,7 +84,7 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.7.0");
+  const [appVersion, setAppVersion] = useState("1.7.1");
   const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -242,7 +242,7 @@ export const App: React.FC = () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.7.0"),
+          api.getAppVersion().catch(() => "1.7.1"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);

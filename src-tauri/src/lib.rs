@@ -1090,7 +1090,7 @@ async fn launch_accounts(
     }
 
     if let Some(ref gt) = global_target {
-        let (recent_snapshot, needs_enrichment) = {
+        let recent_snapshot = {
             let mut store = state.store.lock().unwrap();
             store.record_recent_place(
                 &gt.place_id,
@@ -1101,43 +1101,10 @@ async fn launch_accounts(
                 true,
             );
             let _ = storage::save_store(&store);
-            let generic_name = format!("Place {}", gt.place_id);
-            let needs = store
-                .recent_places
-                .iter()
-                .find(|r| r.place_id == gt.place_id)
-                .map(|r| r.name == generic_name || r.icon_url.is_none())
-                .unwrap_or(false);
-            (store.recent_places.clone(), needs)
+            store.recent_places.clone()
         };
         let _ = app.emit("recent-places-updated", &recent_snapshot);
-
-        if needs_enrichment {
-            let app_bg = app.clone();
-            let place_id_bg = gt.place_id.clone();
-            tokio::spawn(async move {
-                if let Ok(info) = roblox_api::get_place_info(&place_id_bg).await {
-                    let app_state = app_bg.state::<AppState>();
-                    app_state
-                        .discord_rpc
-                        .set_current_game(Some(info.name.clone()), info.icon_url.clone());
-                    let updated_list = {
-                        let mut store = app_state.store.lock().unwrap();
-                        store.record_recent_place(
-                            &info.place_id,
-                            Some(info.name),
-                            info.icon_url,
-                            None,
-                            None,
-                            false,
-                        );
-                        let _ = storage::save_store(&store);
-                        store.recent_places.clone()
-                    };
-                    let _ = app_bg.emit("recent-places-updated", &updated_list);
-                }
-            });
-        }
+        discord_rpc::sync_discord_game_for_place(app.clone(), gt.place_id.clone());
     }
 
     let total = selected.len();
@@ -1264,6 +1231,10 @@ async fn launch_accounts(
                 }
 
                 state.watchdog.remove_pending_by_account(&acc_id);
+                discord_rpc::sync_discord_game_for_place(
+                    app.clone(),
+                    launched_target.place_id.clone(),
+                );
 
                 // Attach PID tracker + Auto-Tag + Auto-Rejoin Watchdog
                 watchdog::spawn_pid_attacher(
@@ -1522,6 +1493,7 @@ fn close_all_roblox_instances(app: AppHandle, state: State<'_, AppState>) -> Res
     require_unlocked(&state)?;
     state.queue.stop();
     state.watchdog.clear_all();
+    state.discord_rpc.set_current_game(None, None);
     let q_status = state.queue.status(&state.watchdog);
     let _ = app.emit("queue-status", &q_status);
     window_manager::close_all_roblox()
@@ -1811,6 +1783,7 @@ pub fn run() {
                         let state = app.state::<AppState>();
                         state.queue.stop();
                         state.watchdog.clear_all();
+                        state.discord_rpc.set_current_game(None, None);
                         let q_status = state.queue.status(&state.watchdog);
                         let _ = app.emit("queue-status", &q_status);
                         let _ = window_manager::close_all_roblox();

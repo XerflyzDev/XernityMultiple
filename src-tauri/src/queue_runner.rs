@@ -1,3 +1,4 @@
+use crate::discord_rpc;
 use crate::dpapi;
 use crate::roblox_api::{self, ApiError};
 use crate::roblox_logs;
@@ -607,6 +608,11 @@ pub fn start_queue_loop(app: AppHandle) {
                             let _ = storage::save_store(&store);
                             state.watchdog.remove_pending_by_account(&account_id);
                         }
+
+                        discord_rpc::sync_discord_game_for_place(
+                            app.clone(),
+                            target.place_id.clone(),
+                        );
 
                         watchdog::spawn_pid_attacher(
                             app.clone(),
