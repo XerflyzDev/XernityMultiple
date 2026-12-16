@@ -86,12 +86,14 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.8.0");
+  const [appVersion, setAppVersion] = useState("1.8.1");
   const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const checkingUpdatesRef = useRef(false);
   const [robloxInstall, setRobloxInstall] = useState<RobloxInstallStatus | null>(null);
   const [checkingRobloxInstall, setCheckingRobloxInstall] = useState(false);
 
@@ -236,27 +238,54 @@ export const App: React.FC = () => {
     checkRobloxInstall();
   }, [pushToast, checkRobloxInstall]);
 
+  const handleCheckForUpdates = useCallback(
+    async (manual = false) => {
+      if (checkingUpdatesRef.current) return;
+      checkingUpdatesRef.current = true;
+      if (manual) setCheckingUpdates(true);
+      try {
+        const policy = await api.checkUpdatePolicy();
+        setUpdatePolicy(policy);
+        if (manual) {
+          const fmtLatest = policy.latestVersion.startsWith("v")
+            ? policy.latestVersion
+            : `v${policy.latestVersion}`;
+          const fmtCurrent = policy.currentVersion.startsWith("v")
+            ? policy.currentVersion
+            : `v${policy.currentVersion}`;
+          if (policy.hasUpdate) {
+            pushToast(`Update ${fmtLatest} available!`, "success");
+            setUpdateError(null);
+            setUpdateProgress(null);
+            setUpdateModalOpen(true);
+          } else {
+            pushToast(`You are on the latest version (${fmtCurrent})`, "info");
+          }
+        }
+      } catch (err) {
+        if (manual) {
+          pushToast(`Update check failed: ${err}`, "error");
+        }
+      } finally {
+        checkingUpdatesRef.current = false;
+        if (manual) setCheckingUpdates(false);
+      }
+    },
+    [pushToast]
+  );
+
   // Step 1: Verify lock status, version & update policy on startup
   useEffect(() => {
     let cancelled = false;
 
     // Non-blocking update policy check (offline-safe; immediately blocks if forceUpdate === true)
-    api
-      .checkUpdatePolicy()
-      .then((policy) => {
-        if (!cancelled) {
-          setUpdatePolicy(policy);
-        }
-      })
-      .catch(() => {
-        // Offline or GitHub unreachable — stay usable offline
-      });
+    handleCheckForUpdates(false);
 
     (async () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.8.0"),
+          api.getAppVersion().catch(() => "1.8.1"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);
@@ -274,7 +303,17 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [pushToast]);
+  }, [pushToast, handleCheckForUpdates]);
+
+  // Periodically check for app updates every 15 minutes while online & unlocked
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const timer = setInterval(() => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      handleCheckForUpdates(false);
+    }, 15 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [isUnlocked, handleCheckForUpdates]);
 
   // Always-active listener for self-updater progress (works even when locked or force-updated)
   useEffect(() => {
@@ -1141,6 +1180,8 @@ export const App: React.FC = () => {
         onSelectTab={setActiveTab}
         appVersion={appVersion}
         updateInfo={updatePolicy}
+        checkingUpdates={checkingUpdates}
+        onCheckForUpdates={() => handleCheckForUpdates(true)}
         onOpenUpdateModal={() => {
           setUpdateError(null);
           setUpdateProgress(null);
@@ -1342,6 +1383,15 @@ export const App: React.FC = () => {
             monitors={monitors}
             appLock={appLock}
             discordStatus={discordStatus}
+            appVersion={appVersion}
+            updateInfo={updatePolicy}
+            checkingUpdates={checkingUpdates}
+            onCheckForUpdates={() => handleCheckForUpdates(true)}
+            onOpenUpdateModal={() => {
+              setUpdateError(null);
+              setUpdateProgress(null);
+              setUpdateModalOpen(true);
+            }}
             onSave={handleSaveSettings}
             onReconnectDiscordRpc={handleReconnectDiscordRpc}
             onConfigureAppLock={handleConfigureAppLock}

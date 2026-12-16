@@ -1,4 +1,4 @@
-use reqwest::header::{ACCEPT, USER_AGENT};
+use reqwest::header::{ACCEPT, CACHE_CONTROL, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -7,7 +7,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tauri::{AppHandle, Emitter};
 
@@ -163,9 +163,15 @@ pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 async fn fetch_policy_json(client: &reqwest::Client) -> Result<RawUpdatePolicy, String> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache_busted_url = format!("{}?t={}", POLICY_URL, ts);
     let resp = client
-        .get(POLICY_URL)
+        .get(&cache_busted_url)
         .header(ACCEPT, "application/json")
+        .header(CACHE_CONTROL, "no-cache")
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -203,6 +209,7 @@ async fn fetch_latest_github_release(
     let resp = client
         .get(RELEASES_API_URL)
         .header(ACCEPT, "application/vnd.github+json")
+        .header(CACHE_CONTROL, "no-cache")
         .header(USER_AGENT, format!("XernityMultiple/{}", current_version))
         .timeout(Duration::from_secs(10))
         .send()

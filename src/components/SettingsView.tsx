@@ -13,12 +13,14 @@ import {
   Moon,
   LayoutGrid,
   Cpu,
+  ArrowUpRight,
 } from "lucide-react";
 import type {
   AppLockStatus,
   AppSettings,
   DiscordRpcStatus,
   MonitorInfo,
+  UpdateCheckResult,
 } from "../types";
 
 interface SettingsViewProps {
@@ -26,6 +28,11 @@ interface SettingsViewProps {
   monitors: MonitorInfo[];
   appLock: AppLockStatus;
   discordStatus: DiscordRpcStatus | null;
+  appVersion: string;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdates: boolean;
+  onCheckForUpdates: () => Promise<void>;
+  onOpenUpdateModal: () => void;
   onSave: (s: AppSettings) => Promise<void>;
   onReconnectDiscordRpc: () => Promise<void>;
   onConfigureAppLock: (
@@ -42,6 +49,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   monitors,
   appLock,
   discordStatus,
+  appVersion,
+  updateInfo,
+  checkingUpdates,
+  onCheckForUpdates,
+  onOpenUpdateModal,
   onSave,
   onReconnectDiscordRpc,
   onConfigureAppLock,
@@ -989,6 +1001,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <code className="font-mono">%APPDATA%\XernityMultiple\store.json</code>. No
                 FastFlags or Roblox client memory modifications are performed.
               </p>
+            </div>
+          </section>
+
+          {/* App Updates */}
+          <section className="space-y-3 pt-2 border-t border-border">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em] flex items-center gap-2">
+                <ArrowUpRight className="w-4 h-4" />
+                App Updates
+              </h2>
+              <span
+                className={`text-[11.5px] px-2 py-0.5 rounded-md border font-mono ${
+                  updateInfo?.hasUpdate
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-500"
+                    : "bg-secondary border-border text-muted-foreground"
+                }`}
+              >
+                {updateInfo?.hasUpdate
+                  ? `Update ${
+                      updateInfo.latestVersion.startsWith("v")
+                        ? updateInfo.latestVersion
+                        : `v${updateInfo.latestVersion}`
+                    } available`
+                  : updateInfo
+                  ? "Up to date"
+                  : "Not checked yet"}
+              </span>
+            </div>
+
+            <div className="rounded-lg border border-border bg-card p-4 flex items-center justify-between gap-4">
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center gap-2.5 text-[12.5px]">
+                  <span className="text-muted-foreground">
+                    Current:{" "}
+                    <span className="font-mono font-medium text-foreground">
+                      {appVersion.startsWith("v") ? appVersion : `v${appVersion}`}
+                    </span>
+                  </span>
+                  <span className="text-border">·</span>
+                  <span className="text-muted-foreground">
+                    Latest:{" "}
+                    <span className="font-mono font-medium text-foreground">
+                      {updateInfo
+                        ? updateInfo.latestVersion.startsWith("v")
+                          ? updateInfo.latestVersion
+                          : `v${updateInfo.latestVersion}`
+                        : "—"}
+                    </span>
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-muted-foreground">
+                  {updateInfo?.hasUpdate
+                    ? updateInfo.message
+                    : "Checks automatically on startup and every 15 minutes while online."}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={checkingUpdates}
+                  onClick={onCheckForUpdates}
+                  className="h-8 px-3 rounded-md bg-secondary hover:bg-accent border border-border text-[12px] font-medium text-secondary-foreground inline-flex items-center gap-1.5 transition-colors disabled:opacity-45"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${checkingUpdates ? "animate-spin" : ""}`}
+                  />
+                  {checkingUpdates ? "Checking..." : "Check for Updates"}
+                </button>
+                {updateInfo?.hasUpdate && (
+                  <button
+                    type="button"
+                    onClick={onOpenUpdateModal}
+                    className="h-8 px-3 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Install Update{" "}
+                    {updateInfo.latestVersion.startsWith("v")
+                      ? updateInfo.latestVersion
+                      : `v${updateInfo.latestVersion}`}
+                  </button>
+                )}
+              </div>
             </div>
           </section>
         </div>

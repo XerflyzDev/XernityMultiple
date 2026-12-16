@@ -12,6 +12,7 @@ import {
   Sun,
   Moon,
   ArrowUpRight,
+  RefreshCw,
 } from "lucide-react";
 import type {
   AutoCloseStatus,
@@ -37,6 +38,8 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   appVersion: string;
   updateInfo: UpdateCheckResult | null;
+  checkingUpdates: boolean;
+  onCheckForUpdates: () => void;
   onOpenUpdateModal: () => void;
   multiStatus: MultiRobloxStatus | null;
   onToggleMulti: (enabled: boolean) => void;
@@ -63,6 +66,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   appVersion,
   updateInfo,
+  checkingUpdates,
+  onCheckForUpdates,
   onOpenUpdateModal,
   multiStatus,
   onToggleMulti,
@@ -157,9 +162,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="text-[13.5px] font-semibold tracking-[-0.025em] text-foreground leading-tight truncate">
                 XernityMultiple
               </div>
-              <div className="text-[11px] text-muted-foreground leading-tight font-mono">
-                {appVersion.startsWith("v") ? appVersion : `v${appVersion}`}
-              </div>
+              <button
+                type="button"
+                onClick={onCheckForUpdates}
+                disabled={checkingUpdates}
+                className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground leading-tight font-mono transition-colors disabled:opacity-60"
+                title="Click to check for updates"
+              >
+                <span>{appVersion.startsWith("v") ? appVersion : `v${appVersion}`}</span>
+                <RefreshCw
+                  className={`w-2.5 h-2.5 ${
+                    checkingUpdates ? "animate-spin text-foreground" : "opacity-65"
+                  }`}
+                />
+              </button>
             </div>
           </div>
 
@@ -189,13 +205,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Optional GitHub Release Update Badge */}
+        {/* Prominent Green Update Button */}
         {updateInfo?.hasUpdate && (
           <div className="px-3 pt-2.5">
             <button
               type="button"
               onClick={onOpenUpdateModal}
-              className="w-full px-2.5 py-1.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] font-medium text-foreground flex items-center justify-between gap-1.5 transition-colors"
+              className="w-full px-2.5 py-1.5 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400 flex items-center justify-between gap-1.5 transition-colors"
               title={`Install XernityMultiple ${
                 updateInfo.latestVersion.startsWith("v")
                   ? updateInfo.latestVersion
@@ -211,7 +227,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : `v${updateInfo.latestVersion}`}
                 </span>
               </span>
-              <ArrowUpRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         )}

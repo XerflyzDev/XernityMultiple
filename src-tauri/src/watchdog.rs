@@ -20,6 +20,9 @@ const ACTIVE_CHECK_GRACE: Duration = Duration::from_secs(45);
 const LOG_BIND_WINDOW: Duration = Duration::from_secs(35);
 const PRESENCE_GRACE_AFTER_SEEN: Duration = Duration::from_secs(75);
 const PRESENCE_GRACE_NEVER_SEEN: Duration = Duration::from_secs(120);
+const TELEPORT_GRACE: Duration = Duration::from_secs(45);
+const PENDING_DISCONNECT_CONFIRM: Duration = Duration::from_secs(18);
+const PRESENCE_NON_INGAME_THRESHOLD: u8 = 4;
 
 #[derive(Debug, Clone)]
 pub struct TrackedSession {
@@ -45,6 +48,8 @@ pub struct TrackedSession {
     pub auto_minimized: bool,
     pub auto_resized: bool,
     pub ram_over_ticks: u8,
+    pub teleport_grace_until: Option<Instant>,
+    pub pending_disconnect: Option<(String, Instant)>,
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +188,8 @@ impl WatchdogTracker {
                 auto_minimized: false,
                 auto_resized: false,
                 ram_over_ticks: 0,
+                teleport_grace_until: None,
+                pending_disconnect: None,
             },
         );
         drop(map);
@@ -233,6 +240,51 @@ impl WatchdogTracker {
         }
     }
 
+    pub fn record_teleport_or_reconnect(&self, pid: u32) {
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&pid) {
+            s.teleport_grace_until = Some(Instant::now() + TELEPORT_GRACE);
+            s.pending_disconnect = None;
+            s.non_ingame_ticks = 0;
+        }
+    }
+
+    /// Records a candidate log disconnect (if none is already pending) and returns
+    /// `Some(reason)` only after it persists for `PENDING_DISCONNECT_CONFIRM` (18s)
+    /// without a teleport/reconnect cancelling it and while outside teleport grace.
+    pub fn evaluate_pending_disconnect(
+        &self,
+        pid: u32,
+        new_reason: Option<String>,
+    ) -> Option<String> {
+        let mut map = self.sessions.lock().unwrap();
+        let s = map.get_mut(&pid)?;
+        let now = Instant::now();
+
+        if s.teleport_grace_until
+            .map(|until| now < until)
+            .unwrap_or(false)
+        {
+            s.pending_disconnect = None;
+            return None;
+        }
+
+        if let Some(reason) = new_reason {
+            if s.pending_disconnect.is_none() {
+                s.pending_disconnect = Some((reason, now));
+            }
+        }
+
+        if let Some((ref reason, started)) = s.pending_disconnect {
+            if now.saturating_duration_since(started) >= PENDING_DISCONNECT_CONFIRM {
+                let confirmed = reason.clone();
+                s.pending_disconnect = None;
+                return Some(confirmed);
+            }
+        }
+
+        None
+    }
+
     pub fn record_hung_tick(&self, pid: u32, is_hung: bool) -> u8 {
         if let Some(s) = self.sessions.lock().unwrap().get_mut(&pid) {
             if is_hung {
@@ -252,6 +304,13 @@ impl WatchdogTracker {
             s.seen_in_game = true;
             s.non_ingame_ticks = 0;
             s.job_rejoin_attempts = 0;
+            return Some(0);
+        }
+        if s.teleport_grace_until
+            .map(|until| Instant::now() < until)
+            .unwrap_or(false)
+        {
+            s.non_ingame_ticks = 0;
             return Some(0);
         }
         let elapsed = s.last_launch.elapsed();
@@ -305,6 +364,7 @@ impl WatchdogTracker {
                 s.consecutive_failures = 0;
                 s.hung_ticks = 0;
                 s.non_ingame_ticks = 0;
+                s.pending_disconnect = None;
             }
             return true;
         }
@@ -834,19 +894,18 @@ pub fn start_watchdog_loop(app: AppHandle) {
                         && auto_rejoin_on_disconnect
                         && sess.last_launch.elapsed() >= ACTIVE_CHECK_GRACE
                     {
-                        // (a) Read-only Roblox Player log inspection
+                        // (a) Read-only Roblox Player log inspection (teleport-aware + 18s debounce)
                         if let Some(ref path) = log_path {
                             let mut offset = sess.log_offset;
-                            let disconnect_reason =
-                                roblox_logs::check_log_for_disconnect(path, &mut offset);
+                            let outcome = roblox_logs::check_log_for_disconnect(path, &mut offset);
                             {
                                 let state = app.state::<AppState>();
                                 state.watchdog.update_log_offset(sess.pid, offset);
                             }
 
-                            if let Some(reason) = disconnect_reason {
-                                if roblox_logs::is_same_account_error(&reason) {
-                                    // Error 273: do NOT infinite-fight another device using this account
+                            // Priority 1: Error 273 stops Auto-Rejoin immediately (even during teleport grace)
+                            if let Some(ref reason) = outcome.disconnect_reason {
+                                if roblox_logs::is_same_account_error(reason) {
                                     let state = app.state::<AppState>();
                                     state
                                         .watchdog
@@ -885,7 +944,22 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     );
                                     continue;
                                 }
+                            }
 
+                            // Normal in-game server teleport / reconnect: extend grace window, cancel any pending disconnect, reset presence counter
+                            if outcome.teleport_or_reconnect_seen {
+                                let state = app.state::<AppState>();
+                                state.watchdog.record_teleport_or_reconnect(sess.pid);
+                            }
+
+                            let confirmed_disconnect = {
+                                let state = app.state::<AppState>();
+                                state
+                                    .watchdog
+                                    .evaluate_pending_disconnect(sess.pid, outcome.disconnect_reason)
+                            };
+
+                            if let Some(reason) = confirmed_disconnect {
                                 let _ = window_manager::close_process(sess.pid);
                                 {
                                     let state = app.state::<AppState>();
@@ -1059,7 +1133,7 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                             .record_presence_result(sess.pid, in_game)
                                             .unwrap_or(0)
                                     };
-                                    if non_ingame_ticks >= 2 {
+                                    if non_ingame_ticks >= PRESENCE_NON_INGAME_THRESHOLD {
                                         let reason =
                                             "Disconnected (left in-game presence)".to_string();
                                         let _ = window_manager::close_process(sess.pid);

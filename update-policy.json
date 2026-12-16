@@ -1,8 +1,8 @@
 {
   "minVersion": "1.5.0",
-  "latestVersion": "1.8.0",
+  "latestVersion": "1.8.1",
   "releaseUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest",
   "downloadUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/XernityMultiple.exe",
   "checksumUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/SHA256SUMS.txt",
-  "message": "Update to v1.8.0 for Live Activity & Event Logs with persistent overnight history, category/search filters, unread alert badge, and .txt export."
+  "message": "Update to v1.8.1 to prevent false Auto-Rejoin during in-game server teleports and add live 15-minute & manual in-app update checks."
 }

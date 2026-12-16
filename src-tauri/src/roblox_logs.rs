@@ -89,33 +89,66 @@ pub fn find_new_player_log(
     best.map(|(_, p)| p)
 }
 
+/// Outcome of scanning newly appended bytes of a Roblox Player log file.
+#[derive(Debug, Default, Clone)]
+pub struct LogScanOutcome {
+    /// Confirmed disconnect/kick reason that appeared *after* the last teleport/reconnect marker in the chunk.
+    pub disconnect_reason: Option<String>,
+    /// True if any line in the chunk indicated a normal Roblox server teleport or reconnect/join transition.
+    pub teleport_or_reconnect_seen: bool,
+}
+
 /// Returns `true` if a disconnect reason indicates Error 273 (same account launched elsewhere).
 pub fn is_same_account_error(reason: &str) -> bool {
     reason.contains("273") || reason.to_ascii_lowercase().contains("same account")
 }
 
+fn is_teleport_or_reconnect_line(lower: &str) -> bool {
+    lower.contains("teleportimpl")
+        || lower.contains("teleportservice")
+        || lower.contains("processteleport")
+        || lower.contains("teleportstarted")
+        || lower.contains("teleporting to")
+        || lower.contains("serverteleport")
+        || lower.contains("connecting to udmux")
+        || lower.contains("udmuxaddress")
+        || lower.contains("networkclient:connect")
+        || lower.contains("joinscript")
+        || lower.contains("startgame")
+        || lower.contains("gamejoin")
+}
+
 /// Inspects newly appended bytes in a Roblox Player log file (read-only) starting at `*offset`.
-/// Caps each read at 256 KB, advances `*offset`, and returns a confirmed disconnect/kick reason
-/// without matching normal server teleports.
-pub fn check_log_for_disconnect(path: &Path, offset: &mut u64) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+/// Caps each read at 256 KB, advances `*offset`, and returns a `LogScanOutcome` separating
+/// normal server teleports/reconnects from confirmed disconnect/kick prompts.
+pub fn check_log_for_disconnect(path: &Path, offset: &mut u64) -> LogScanOutcome {
+    let Ok(mut file) = File::open(path) else {
+        return LogScanOutcome::default();
+    };
+    let Ok(meta) = file.metadata() else {
+        return LogScanOutcome::default();
+    };
+    let len = meta.len();
 
     if len < *offset {
         *offset = 0;
     }
     if len == *offset {
-        return None;
+        return LogScanOutcome::default();
     }
 
-    file.seek(SeekFrom::Start(*offset)).ok()?;
+    if file.seek(SeekFrom::Start(*offset)).is_err() {
+        return LogScanOutcome::default();
+    }
 
     let remaining = (len - *offset) as usize;
     let to_read = remaining.min(MAX_READ_BYTES);
     let mut buf = vec![0u8; to_read];
-    let bytes_read = file.read(&mut buf).ok()?;
+    let Ok(bytes_read) = file.read(&mut buf) else {
+        return LogScanOutcome::default();
+    };
     if bytes_read == 0 {
-        return None;
+        return LogScanOutcome::default();
     }
 
     // If we hit the 256 KB cap and there's a newline, back up to the last complete line
@@ -133,6 +166,7 @@ pub fn check_log_for_disconnect(path: &Path, offset: &mut u64) -> Option<String>
     *offset = offset.saturating_add(usable_len as u64);
 
     let text = String::from_utf8_lossy(&buf[..usable_len]);
+    let mut teleport_or_reconnect_seen = false;
     let mut specific_match: Option<String> = None;
     let mut generic_match: Option<String> = None;
 
@@ -146,8 +180,28 @@ pub fn check_log_for_disconnect(path: &Path, offset: &mut u64) -> Option<String>
             || lower.contains("reason:273")
             || lower.contains("same account launched")
         {
-            return Some("Same account launched elsewhere (Error 273)".to_string());
+            return LogScanOutcome {
+                disconnect_reason: Some("Same account launched elsewhere (Error 273)".to_string()),
+                teleport_or_reconnect_seen,
+            };
         }
+
+        // If Roblox is teleporting or reconnecting to a new server, mark it and discard any earlier
+        // disconnect line seen prior to this transition in the same chunk.
+        if is_teleport_or_reconnect_line(&lower) {
+            teleport_or_reconnect_seen = true;
+            specific_match = None;
+            generic_match = None;
+            continue;
+        }
+
+        let has_disconnect_context = lower.contains("errorprompt")
+            || lower.contains("errorcode:")
+            || lower.contains("lost connection with reason")
+            || lower.contains("disconnected from game server")
+            || lower.contains("kicked")
+            || lower.contains("idle for 20 minutes")
+            || lower.contains("failed to connect to the game");
 
         if specific_match.is_none() {
             if lower.contains("idle for 20 minutes") || lower.contains("kicked due to inactivity") {
@@ -165,7 +219,8 @@ pub fn check_log_for_disconnect(path: &Path, offset: &mut u64) -> Option<String>
                 || lower.contains("reason: 277")
                 || lower.contains("reason:277")
                 || lower.contains("lost connection with reason")
-                || lower.contains("connection lost")
+                || lower.contains("disconnected from game server")
+                || (lower.contains("connection lost") && has_disconnect_context)
             {
                 specific_match = Some("Network disconnected (Error 277)".to_string());
             } else if lower.contains("errorcode: 279")
@@ -196,5 +251,8 @@ pub fn check_log_for_disconnect(path: &Path, offset: &mut u64) -> Option<String>
         }
     }
 
-    specific_match.or(generic_match)
+    LogScanOutcome {
+        disconnect_reason: specific_match.or(generic_match),
+        teleport_or_reconnect_seen,
+    }
 }
