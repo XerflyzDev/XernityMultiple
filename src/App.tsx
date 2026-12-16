@@ -86,7 +86,7 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.8.1");
+  const [appVersion, setAppVersion] = useState("1.8.2");
   const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -130,6 +130,8 @@ export const App: React.FC = () => {
 
   // Operational state
   const [refreshingAccounts, setRefreshingAccounts] = useState(false);
+  const refreshingPresenceRef = useRef(false);
+  const accountsCountRef = useRef(0);
   const [sweeping, setSweeping] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [cancellingLaunch, setCancellingLaunch] = useState(false);
@@ -144,6 +146,10 @@ export const App: React.FC = () => {
   const toastCounter = useRef(0);
 
   const isUnlocked = bootLoaded && (!appLock.enabled || appLock.unlocked);
+
+  useEffect(() => {
+    accountsCountRef.current = accounts.length;
+  }, [accounts.length]);
 
   useEffect(() => {
     activeTabRef.current = activeTab;
@@ -194,7 +200,21 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshPresenceQuietly = useCallback(async () => {
+    if (refreshingPresenceRef.current) return;
+    refreshingPresenceRef.current = true;
+    try {
+      const updated = await api.refreshAccountsPresence();
+      setAccounts(updated);
+    } catch {
+      // silently ignore transient background presence sync errors
+    } finally {
+      refreshingPresenceRef.current = false;
+    }
+  }, []);
+
   const hydrateData = useCallback(async () => {
+    let loadedAccountsCount = 0;
     try {
       const [st, accs, prs, recents, sets, insts, wdSummary, mons, rpcSt, qSt, acSt, logs] =
         await Promise.all([
@@ -214,6 +234,7 @@ export const App: React.FC = () => {
       setMultiStatus(st);
       setDiscordStatus(rpcSt);
       setAccounts(accs);
+      loadedAccountsCount = accs.length;
       setPresets(prs);
       setRecentPlaces(recents);
       setSettings(sets);
@@ -234,9 +255,12 @@ export const App: React.FC = () => {
       pushToast(`Initialization failed: ${err}`, "error");
     }
 
-    // Non-blocking Roblox installation pre-flight check
+    // Non-blocking Roblox installation pre-flight check & initial live presence fetch
     checkRobloxInstall();
-  }, [pushToast, checkRobloxInstall]);
+    if (loadedAccountsCount > 0) {
+      refreshPresenceQuietly();
+    }
+  }, [pushToast, checkRobloxInstall, refreshPresenceQuietly]);
 
   const handleCheckForUpdates = useCallback(
     async (manual = false) => {
@@ -285,7 +309,7 @@ export const App: React.FC = () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.8.1"),
+          api.getAppVersion().catch(() => "1.8.2"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);
@@ -348,6 +372,17 @@ export const App: React.FC = () => {
     if (!isUnlocked) return;
     hydrateData();
   }, [isUnlocked, hydrateData]);
+
+  // Periodically refresh live Roblox presence every 60s while unlocked
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const timer = setInterval(() => {
+      if (accountsCountRef.current === 0) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      refreshPresenceQuietly();
+    }, 60 * 1000);
+    return () => clearInterval(timer);
+  }, [isUnlocked, refreshPresenceQuietly]);
 
   // Poll running Roblox instances every 2s ONLY while unlocked and window is visible
   useEffect(() => {
@@ -448,6 +483,9 @@ export const App: React.FC = () => {
         });
         await register<QueueStatus>("queue-status", (evt) => {
           setQueueStatus(evt.payload);
+        });
+        await register<AccountPublic[]>("accounts-updated", (evt) => {
+          setAccounts(evt.payload);
         });
         await register<LogEntry>("activity-log", (evt) => {
           const entry = evt.payload;
@@ -1321,6 +1359,7 @@ export const App: React.FC = () => {
                 await api.closeRobloxInstance(pid);
                 pushToast(`Terminated PID ${pid}`, "info");
                 refreshInstances();
+                api.listAccounts().then(setAccounts).catch(() => {});
               } catch (e) {
                 pushToast(String(e), "error");
               }
@@ -1334,6 +1373,7 @@ export const App: React.FC = () => {
               const n = await api.closeAllRobloxInstances();
               pushToast(`Terminated ${n} Roblox process(es)`, "info");
               refreshInstances();
+              api.listAccounts().then(setAccounts).catch(() => {});
             }}
             onTrimMemory={handleTrimMemory}
             trimmingMemory={trimmingMemory}

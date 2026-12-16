@@ -17,7 +17,9 @@ pub struct StoredAccount {
     pub notes: String,
     pub cookie_encrypted: String,
     pub is_valid: bool,
+    #[serde(skip)]
     pub presence_type: Option<u32>,
+    #[serde(skip)]
     pub last_location: Option<String>,
     pub created_at: DateTime<Utc>,
     pub last_used: Option<DateTime<Utc>>,
@@ -44,7 +46,9 @@ pub struct AccountPublic {
     pub group: String,
     pub notes: String,
     pub is_valid: bool,
+    #[serde(skip)]
     pub presence_type: Option<u32>,
+    #[serde(skip)]
     pub last_location: Option<String>,
     pub created_at: DateTime<Utc>,
     pub last_used: Option<DateTime<Utc>>,
@@ -357,6 +361,35 @@ impl AppDataStore {
                 non_pinned_seen <= 30
             }
         });
+    }
+
+    /// Resets in-memory `InGame` presence (`Some(2)`) back to `Offline` (`Some(0)`)
+    /// for a specific account when its tracked Roblox client exits or is closed.
+    /// Returns `true` if the account's presence was modified.
+    pub fn clear_ingame_presence(&mut self, account_id: &str) -> bool {
+        if let Some(acc) = self.accounts.iter_mut().find(|a| a.id == account_id) {
+            if acc.presence_type == Some(2) {
+                acc.presence_type = Some(0);
+                acc.last_location = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Resets in-memory `InGame` presence (`Some(2)`) back to `Offline` (`Some(0)`)
+    /// across all accounts when all Roblox clients are terminated.
+    /// Returns `true` if any account's presence was modified.
+    pub fn clear_all_ingame_presence(&mut self) -> bool {
+        let mut changed = false;
+        for acc in &mut self.accounts {
+            if acc.presence_type == Some(2) {
+                acc.presence_type = Some(0);
+                acc.last_location = None;
+                changed = true;
+            }
+        }
+        changed
     }
 }
 

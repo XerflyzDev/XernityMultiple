@@ -685,6 +685,7 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 let state = app.state::<AppState>();
                 state.queue.stop();
                 state.watchdog.clear_all();
+                state.clear_all_ingame_presence_and_emit(Some(&app));
                 state.discord_rpc.set_current_game(None, None);
                 let closed = window_manager::close_all_roblox().unwrap_or(0);
                 let q_status = state.queue.status(&state.watchdog);
@@ -852,6 +853,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     state
                                         .watchdog
                                         .queue_rejoin_from_session(sess.pid, reason.clone());
+                                    state.clear_account_ingame_presence_if_untracked(
+                                        Some(&app),
+                                        &sess.account_id,
+                                    );
                                     state.activity_log.record(
                                         Some(&app),
                                         "warn",
@@ -966,6 +971,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     state
                                         .watchdog
                                         .queue_rejoin_from_session(sess.pid, reason.clone());
+                                    state.clear_account_ingame_presence_if_untracked(
+                                        Some(&app),
+                                        &sess.account_id,
+                                    );
                                     state.activity_log.record(
                                         Some(&app),
                                         "warn",
@@ -1006,6 +1015,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                 state
                                     .watchdog
                                     .queue_rejoin_from_session(sess.pid, reason.clone());
+                                state.clear_account_ingame_presence_if_untracked(
+                                    Some(&app),
+                                    &sess.account_id,
+                                );
                                 state.activity_log.record(
                                     Some(&app),
                                     "warn",
@@ -1044,6 +1057,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                     state
                         .watchdog
                         .queue_rejoin_from_session(sess.pid, "Client closed unexpectedly".to_string());
+                    state.clear_account_ingame_presence_if_untracked(
+                        Some(&app),
+                        &sess.account_id,
+                    );
                     state.activity_log.record(
                         Some(&app),
                         "warn",
@@ -1058,6 +1075,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 } else {
                     let state = app.state::<AppState>();
                     state.watchdog.mark_manually_closed(sess.pid);
+                    state.clear_account_ingame_presence_if_untracked(
+                        Some(&app),
+                        &sess.account_id,
+                    );
                     state.activity_log.record(
                         Some(&app),
                         "warn",
@@ -1142,6 +1163,10 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                             state.watchdog.queue_rejoin_from_session(
                                                 sess.pid,
                                                 reason.clone(),
+                                            );
+                                            state.clear_account_ingame_presence_if_untracked(
+                                                Some(&app),
+                                                &sess.account_id,
                                             );
                                             state.activity_log.record(
                                                 Some(&app),

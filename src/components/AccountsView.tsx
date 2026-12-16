@@ -122,6 +122,7 @@ function presenceLabel(
   text: string;
   dotClass: string;
   textClass: string;
+  title?: string;
   isFinished?: boolean;
 } {
   if (acc.isBanned) {
@@ -144,6 +145,7 @@ function presenceLabel(
       text: "Running",
       dotClass: "bg-emerald-500",
       textClass: "text-emerald-500 font-medium",
+      title: "Active Roblox client running on this PC",
     };
   }
   if (isQueued) {
@@ -161,12 +163,16 @@ function presenceLabel(
     };
   }
   switch (acc.presenceType) {
-    case 2:
+    case 2: {
+      const loc = acc.lastLocation?.trim();
       return {
-        text: acc.lastLocation || "In Game",
-        dotClass: "bg-emerald-500",
+        text: loc ? `${loc} (External)` : "In Game (Other)",
+        dotClass: "bg-sky-500",
         textClass: "text-foreground",
+        title:
+          "Roblox API reports this account is in-game outside this PC (another device or recent exit delay)",
       };
+    }
     case 1:
       return {
         text: "Website",
@@ -188,7 +194,7 @@ function presenceLabel(
     default:
       return {
         text: "Ready",
-        dotClass: "bg-emerald-500",
+        dotClass: "bg-muted-foreground/40",
         textClass: "text-muted-foreground",
       };
   }
@@ -704,7 +710,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                         </div>
                       </div>
                     </td>
-                    <td className="py-2.5 px-2">
+                    <td className="py-2.5 px-2" title={status.title}>
                       <div className="flex items-center gap-1.5 min-w-0">
                         {status.isFinished ? (
                           <CheckCircle2 className="w-3.5 h-3.5 text-muted-foreground shrink-0" />

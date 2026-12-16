@@ -1,8 +1,8 @@
 {
   "minVersion": "1.5.0",
-  "latestVersion": "1.8.1",
+  "latestVersion": "1.8.2",
   "releaseUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest",
   "downloadUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/XernityMultiple.exe",
   "checksumUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/SHA256SUMS.txt",
-  "message": "Update to v1.8.1 to prevent false Auto-Rejoin during in-game server teleports and add live 15-minute & manual in-app update checks."
+  "message": "Update to v1.8.2 for live non-persistent account presence, automatic 60-second presence sync, and clear Running vs External status indicators."
 }

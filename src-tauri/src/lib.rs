@@ -68,6 +68,51 @@ impl AppState {
         self.discord_rpc
             .update_counts(active_clients, guarded_clients, multi_roblox_on);
     }
+
+    /// Clears leftover in-memory `InGame` presence for `account_id` if no other
+    /// tracked PID belongs to that account, and notifies the frontend when changed.
+    pub fn clear_account_ingame_presence_if_untracked(
+        &self,
+        app: Option<&AppHandle>,
+        account_id: &str,
+    ) -> bool {
+        if self.watchdog.find_pid_by_account_id(account_id).is_some() {
+            return false;
+        }
+        let updated = {
+            let mut store = self.store.lock().unwrap();
+            if store.clear_ingame_presence(account_id) {
+                Some(store.accounts.iter().map(AccountPublic::from).collect::<Vec<_>>())
+            } else {
+                None
+            }
+        };
+        if let Some(accounts) = updated {
+            if let Some(handle) = app {
+                let _ = handle.emit("accounts-updated", &accounts);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Clears leftover in-memory `InGame` presence across all accounts after
+    /// closing all Roblox clients, and notifies the frontend when changed.
+    pub fn clear_all_ingame_presence_and_emit(&self, app: Option<&AppHandle>) {
+        let updated = {
+            let mut store = self.store.lock().unwrap();
+            if store.clear_all_ingame_presence() {
+                Some(store.accounts.iter().map(AccountPublic::from).collect::<Vec<_>>())
+            } else {
+                None
+            }
+        };
+        if let Some(accounts) = updated {
+            if let Some(handle) = app {
+                let _ = handle.emit("accounts-updated", &accounts);
+            }
+        }
+    }
 }
 
 fn require_unlocked(state: &State<'_, AppState>) -> Result<(), String> {
@@ -635,7 +680,7 @@ fn set_account_finished(
     state: State<'_, AppState>,
 ) -> Result<AccountPublic, String> {
     require_unlocked(&state)?;
-    let res = {
+    let mut res = {
         let mut store = state.store.lock().unwrap();
         let acc = store
             .accounts
@@ -651,9 +696,17 @@ fn set_account_finished(
     if finished {
         state.queue.remove_account(&id);
         state.watchdog.remove_pending_by_account(&id);
-        if let Some(pid) = state.watchdog.find_pid_by_account_id(&id) {
+        let mut closed_tracked = false;
+        while let Some(pid) = state.watchdog.find_pid_by_account_id(&id) {
             state.watchdog.mark_manually_closed(pid);
             let _ = window_manager::close_process(pid);
+            closed_tracked = true;
+        }
+        if closed_tracked && state.clear_account_ingame_presence_if_untracked(None, &id) {
+            let store = state.store.lock().unwrap();
+            if let Some(acc) = store.accounts.iter().find(|a| a.id == id) {
+                res = AccountPublic::from(acc);
+            }
         }
         state.queue.wake();
         let q_status = state.queue.status(&state.watchdog);
@@ -808,6 +861,45 @@ async fn refresh_accounts_status(
     }
 
     Ok(result_accounts)
+}
+
+#[tauri::command]
+async fn refresh_accounts_presence(
+    state: State<'_, AppState>,
+) -> Result<Vec<AccountPublic>, String> {
+    require_unlocked(&state)?;
+
+    let (user_ids, auth_cookie): (Vec<u64>, Option<Zeroizing<String>>) = {
+        let store = state.store.lock().unwrap();
+        if store.accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<u64> = store.accounts.iter().map(|a| a.user_id).collect();
+        let cookie = store
+            .accounts
+            .iter()
+            .filter(|a| a.is_valid)
+            .find_map(|a| dpapi::decrypt_string(&a.cookie_encrypted).ok())
+            .map(Zeroizing::new);
+        (ids, cookie)
+    };
+
+    let presences = roblox_api::fetch_presences(
+        &user_ids,
+        auth_cookie.as_deref().map(String::as_str),
+    )
+    .await?;
+    drop(auth_cookie);
+
+    let mut store = state.store.lock().unwrap();
+    for acc in &mut store.accounts {
+        if let Some(p) = presences.iter().find(|p| p.user_id == acc.user_id) {
+            acc.presence_type = Some(p.user_presence_type);
+            acc.last_location = p.last_location.clone();
+        }
+    }
+
+    Ok(store.accounts.iter().map(AccountPublic::from).collect())
 }
 
 // ─── Encrypted Backup / Restore ──────────────────────────────────────────────
@@ -1665,9 +1757,16 @@ fn close_roblox_instance(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     require_unlocked(&state)?;
-    let tracked_user = state.watchdog.get_by_pid(pid).map(|s| s.username);
+    let tracked = state
+        .watchdog
+        .get_by_pid(pid)
+        .map(|s| (s.account_id, s.username));
     state.watchdog.mark_manually_closed(pid);
     window_manager::close_process(pid)?;
+    if let Some((ref acc_id, _)) = tracked {
+        state.clear_account_ingame_presence_if_untracked(Some(&app), acc_id);
+    }
+    let tracked_user = tracked.map(|(_, u)| u);
     state.activity_log.record(
         Some(&app),
         "info",
@@ -1687,6 +1786,7 @@ fn close_all_roblox_instances(app: AppHandle, state: State<'_, AppState>) -> Res
     require_unlocked(&state)?;
     state.queue.stop();
     state.watchdog.clear_all();
+    state.clear_all_ingame_presence_and_emit(Some(&app));
     state.discord_rpc.set_current_game(None, None);
     let q_status = state.queue.status(&state.watchdog);
     let _ = app.emit("queue-status", &q_status);
@@ -2087,6 +2187,7 @@ pub fn run() {
                         let state = app.state::<AppState>();
                         state.queue.stop();
                         state.watchdog.clear_all();
+                        state.clear_all_ingame_presence_and_emit(Some(app));
                         state.discord_rpc.set_current_game(None, None);
                         let q_status = state.queue.status(&state.watchdog);
                         let _ = app.emit("queue-status", &q_status);
@@ -2168,6 +2269,7 @@ pub fn run() {
             set_account_finished,
             remove_account,
             refresh_accounts_status,
+            refresh_accounts_presence,
             export_encrypted_backup,
             import_encrypted_backup,
             get_discord_rpc_status,

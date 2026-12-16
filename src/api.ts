@@ -92,6 +92,7 @@ export const api = {
     invoke<AccountPublic>("set_account_finished", { id, finished }),
   removeAccount: (id: string) => invoke<void>("remove_account", { id }),
   refreshAccountsStatus: () => invoke<AccountPublic[]>("refresh_accounts_status"),
+  refreshAccountsPresence: () => invoke<AccountPublic[]>("refresh_accounts_presence"),
 
   // Backup / Restore
   exportEncryptedBackup: (password: string) =>
