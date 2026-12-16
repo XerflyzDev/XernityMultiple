@@ -1,8 +1,8 @@
 {
   "minVersion": "1.5.0",
-  "latestVersion": "1.5.2",
+  "latestVersion": "1.6.0",
   "releaseUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest",
   "downloadUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/XernityMultiple.exe",
   "checksumUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/SHA256SUMS.txt",
-  "message": "Update to v1.5.2 to fix multi-instance launching (prevents the 2nd Roblox window from closing the 1st)."
+  "message": "Update to v1.6.0 for the Full AFK, Disconnect & Network-Recovery Auto-Rejoin Engine (Error 277/278/279/267 detection, frozen window recovery, and offline rejoin queue)."
 }

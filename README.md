@@ -4,7 +4,12 @@ A lightweight, native Windows **Roblox Multi-Instance & Account Manager** built 
 
 > Clean & safe by design: XernityMultiple does **not** modify FastFlags (`ClientAppSettings.json`) or inject into Roblox client memory.
 
-## Features (v1.5.1)
+## Features (v1.6.0)
+
+- **Full AFK, Disconnect & Network-Recovery Auto-Rejoin Engine**
+  - **Read-Only Roblox Log Tailing**: Safely tails `%LOCALAPPDATA%\Roblox\logs\*_Player_*.log` (read-only, zero FastFlags or memory injection) to detect **AFK 20-min kicks (Error 278)**, **server kicks (Error 267)**, **network drops (Error 277)**, **failed connections (Error 279)**, and generic disconnects (`266/278/529`), while automatically pausing on **Error 273** (same account launched elsewhere) so it never fights your other device.
+  - **Win32 Hung-Window & Presence Backup**: Detects frozen ("Not Responding") Roblox windows via Win32 `IsHungAppWindow` (18s sustained) and runs batched Roblox Presence API verification (~30s) to recover stuck clients automatically.
+  - **Internet Outage Recovery Queue**: Probes Roblox connectivity during outages, keeps disconnected guarded sessions queued without burning retry counts, shows live offline/rejoining banners in the UI and Sidebar, and smoothly rejoins once internet returns (with staggered launches, optional **Auto Grid** re-tiling, and optional public-server fallback when a target Job ID closes).
 
 - **Automatic Place ID History & Quick Map Picker**
   - Automatically remembers every looked-up or launched Place ID (game name, icon, launch count, and last Job ID / Private Server link) with background metadata enrichment.
@@ -26,7 +31,7 @@ A lightweight, native Windows **Roblox Multi-Instance & Account Manager** built 
 - **Batch Launcher, Watchdog & Public Server Browser**
   - Launch one or many selected accounts into any **Place ID**, **Game URL**, **Server Job ID**, **Private Server Link**, or **`roblox.com/share?code=...&type=Server`** link—with **Cancel Batch Launch**, retained per-account error summaries, and live **Running** indicators on active accounts.
   - **Auto-Tag Window Titles**: Automatically detects newly spawned client PIDs and labels each window `@username — Roblox`.
-  - **Auto-Rejoin Watchdog**: Monitors launched sessions and automatically relaunches any client that disconnects or exits unexpectedly.
+  - **Auto-Rejoin Watchdog**: Monitors launched sessions every 6 seconds and automatically recovers clients that crash, freeze, get AFK-kicked, lose internet, or disconnect.
   - Built-in **Public Server Browser** (sortable by Lowest/Highest Players with an **Exclude Full** filter) and **Saved Game Presets**.
 - **Multi-Monitor Window Manager, System Tray & Global Hotkeys**
   - Live telemetry for verified `RobloxPlayerBeta.exe` processes (PID, RAM MB, uptime, state, account link) with confirmation before terminating all clients.

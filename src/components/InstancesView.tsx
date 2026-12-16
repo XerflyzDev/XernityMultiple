@@ -13,11 +13,13 @@ import {
   AppWindow,
   Monitor,
   RotateCcw,
+  WifiOff,
 } from "lucide-react";
-import type { MonitorInfo, RobloxInstanceInfo } from "../types";
+import type { MonitorInfo, RobloxInstanceInfo, WatchdogSummary } from "../types";
 
 interface InstancesViewProps {
   instances: RobloxInstanceInfo[];
+  watchdogSummary: WatchdogSummary | null;
   monitors: MonitorInfo[];
   selectedMonitor: number;
   onSelectMonitor: (idx: number) => void;
@@ -44,6 +46,7 @@ function formatUptime(sec: number): string {
 
 export const InstancesView: React.FC<InstancesViewProps> = ({
   instances,
+  watchdogSummary,
   monitors,
   selectedMonitor,
   onSelectMonitor,
@@ -236,6 +239,45 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         </div>
       </div>
 
+      {/* Watchdog Offline / Rejoin Queue Banner */}
+      {watchdogSummary &&
+        (watchdogSummary.waitingForNetworkCount > 0 || watchdogSummary.networkOffline) && (
+          <div
+            className={`px-5 py-2.5 border-b border-border flex items-center justify-between gap-3 shrink-0 text-[12.5px] ${
+              watchdogSummary.networkOffline
+                ? "bg-amber-500/10 text-amber-500"
+                : "bg-secondary/60 text-foreground"
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {watchdogSummary.networkOffline ? (
+                <WifiOff className="w-4 h-4 shrink-0 text-amber-500" />
+              ) : (
+                <RotateCcw className="w-3.5 h-3.5 shrink-0 animate-spin text-muted-foreground" />
+              )}
+              <span className="truncate">
+                {watchdogSummary.networkOffline
+                  ? watchdogSummary.waitingForNetworkCount > 0
+                    ? `Network offline — waiting for internet to rejoin ${watchdogSummary.waitingForNetworkCount} queued client(s): ${watchdogSummary.queuedUsernames
+                        .map((u) => `@${u}`)
+                        .join(", ")}`
+                    : "Network offline — waiting for internet connection..."
+                  : `Rejoining ${watchdogSummary.waitingForNetworkCount} queued client(s): ${watchdogSummary.queuedUsernames
+                      .map((u) => `@${u}`)
+                      .join(", ")}...`}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onCloseAll}
+              className="h-6 px-2 rounded-md bg-card hover:bg-secondary border border-border text-[11px] font-medium text-foreground shrink-0 transition-colors"
+              title="Clear queued rejoins and stop Watchdog for active clients"
+            >
+              Cancel Queue
+            </button>
+          </div>
+        )}
+
       {/* Instances List */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {instances.length === 0 ? (
@@ -310,6 +352,14 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                                   · rejoined ×{inst.relaunchCount}
                                 </span>
                               )}
+                            </div>
+                          )}
+                          {inst.statusNote && (
+                            <div
+                              className="text-[11px] text-muted-foreground/85 truncate max-w-[260px] mt-0.5"
+                              title={inst.statusNote}
+                            >
+                              {inst.statusNote}
                             </div>
                           )}
                         </div>

@@ -19,6 +19,7 @@ import type {
   RobloxInstanceInfo,
   ServerListPage,
   UpdateCheckResult,
+  WatchdogSummary,
 } from "./types";
 
 export const api = {
@@ -133,6 +134,7 @@ export const api = {
   // Window, Monitor & Watchdog Manager
   listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),
   listRobloxInstances: () => invoke<RobloxInstanceInfo[]>("list_roblox_instances"),
+  getWatchdogSummary: () => invoke<WatchdogSummary>("get_watchdog_summary"),
   setInstanceAutoRejoin: (pid: number, enabled: boolean) =>
     invoke<boolean>("set_instance_auto_rejoin", { pid, enabled }),
   focusRobloxWindow: (hwnd: number) => invoke<void>("focus_roblox_window", { hwnd }),

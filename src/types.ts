@@ -45,6 +45,9 @@ export interface AppSettings {
   autoCloseSingletonHandles: boolean;
   autoTagWindowTitle: boolean;
   autoRejoinEnabled: boolean;
+  autoRejoinOnDisconnect: boolean;
+  autoArrangeAfterRejoin: boolean;
+  rejoinFallbackPublic: boolean;
   minimizeToTray: boolean;
   globalHotkeysEnabled: boolean;
   preferredMonitorIndex: number;
@@ -113,6 +116,15 @@ export interface RobloxInstanceInfo {
   username: string | null;
   autoRejoin: boolean;
   relaunchCount: number;
+  statusNote: string | null;
+  waitingForNetwork: boolean;
+}
+
+export interface WatchdogSummary {
+  guardedCount: number;
+  waitingForNetworkCount: number;
+  networkOffline: boolean;
+  queuedUsernames: string[];
 }
 
 export interface LaunchProgressEvent {
@@ -128,7 +140,7 @@ export interface WatchdogEvent {
   accountId: string;
   username: string;
   placeId: string;
-  status: "tagged" | "rejoining" | "rejoined" | "error";
+  status: "tagged" | "rejoining" | "rejoined" | "offline" | "error";
   message: string;
 }
 

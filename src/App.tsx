@@ -20,6 +20,7 @@ import type {
   UpdateCheckResult,
   UpdateProgressEvent,
   WatchdogEvent,
+  WatchdogSummary,
 } from "./types";
 import { Sidebar, type NavTab } from "./components/Sidebar";
 import { AccountsView } from "./components/AccountsView";
@@ -40,6 +41,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoCloseSingletonHandles: true,
   autoTagWindowTitle: true,
   autoRejoinEnabled: false,
+  autoRejoinOnDisconnect: true,
+  autoArrangeAfterRejoin: true,
+  rejoinFallbackPublic: true,
   minimizeToTray: true,
   globalHotkeysEnabled: true,
   preferredMonitorIndex: 0,
@@ -69,7 +73,7 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.5.1");
+  const [appVersion, setAppVersion] = useState("1.6.0");
   const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -87,6 +91,7 @@ export const App: React.FC = () => {
   const [recentPlaces, setRecentPlaces] = useState<RecentPlace[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [instances, setInstances] = useState<RobloxInstanceInfo[]>([]);
+  const [watchdogSummary, setWatchdogSummary] = useState<WatchdogSummary | null>(null);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [selectedMonitor, setSelectedMonitor] = useState<number>(0);
 
@@ -127,11 +132,13 @@ export const App: React.FC = () => {
 
   const refreshInstances = useCallback(async () => {
     try {
-      const [list, rpcSt] = await Promise.all([
+      const [list, summary, rpcSt] = await Promise.all([
         api.listRobloxInstances(),
+        api.getWatchdogSummary(),
         api.getDiscordRpcStatus(),
       ]);
       setInstances(list);
+      setWatchdogSummary(summary);
       setDiscordStatus(rpcSt);
     } catch {
       // ignore polling errors
@@ -152,13 +159,14 @@ export const App: React.FC = () => {
 
   const hydrateData = useCallback(async () => {
     try {
-      const [st, accs, prs, recents, sets, insts, mons, rpcSt] = await Promise.all([
+      const [st, accs, prs, recents, sets, insts, wdSummary, mons, rpcSt] = await Promise.all([
         api.getMultiRobloxStatus(),
         api.listAccounts(),
         api.listPresets(),
         api.listRecentPlaces(),
         api.getSettings(),
         api.listRobloxInstances(),
+        api.getWatchdogSummary(),
         api.listMonitors(),
         api.getDiscordRpcStatus(),
       ]);
@@ -169,6 +177,7 @@ export const App: React.FC = () => {
       setRecentPlaces(recents);
       setSettings(sets);
       setInstances(insts);
+      setWatchdogSummary(wdSummary);
       setMonitors(mons);
       setSelectedMonitor(sets.preferredMonitorIndex ?? 0);
       setPlaceId(sets.lastPlaceId || "");
@@ -204,7 +213,7 @@ export const App: React.FC = () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.5.1"),
+          api.getAppVersion().catch(() => "1.6.0"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);
@@ -316,11 +325,16 @@ export const App: React.FC = () => {
           const w = evt.payload;
           if (w.status === "rejoining") {
             pushToast(w.message, "info");
+            refreshInstances();
           } else if (w.status === "rejoined") {
             pushToast(w.message, "success");
             refreshInstances();
+          } else if (w.status === "offline") {
+            pushToast(w.message, "error");
+            refreshInstances();
           } else if (w.status === "error") {
             pushToast(w.message, "error");
+            refreshInstances();
           } else if (w.status === "tagged") {
             refreshInstances();
           }
@@ -856,7 +870,8 @@ export const App: React.FC = () => {
   }
 
   const totalMemoryMb = instances.reduce((sum, i) => sum + i.memoryMb, 0);
-  const rejoinCount = instances.filter((i) => i.autoRejoin).length;
+  const rejoinCount =
+    watchdogSummary?.guardedCount ?? instances.filter((i) => i.autoRejoin).length;
 
   return (
     <div className="h-screen w-screen flex bg-background text-foreground overflow-hidden">
@@ -877,6 +892,7 @@ export const App: React.FC = () => {
         selectedCount={selectedIds.size}
         instanceCount={instances.length}
         rejoinCount={rejoinCount}
+        watchdogSummary={watchdogSummary}
         totalMemoryMb={totalMemoryMb}
         sweeping={sweeping}
         appLockEnabled={appLock.enabled}
@@ -950,6 +966,7 @@ export const App: React.FC = () => {
         {activeTab === "instances" && (
           <InstancesView
             instances={instances}
+            watchdogSummary={watchdogSummary}
             monitors={monitors}
             selectedMonitor={selectedMonitor}
             onSelectMonitor={setSelectedMonitor}

@@ -21,10 +21,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+    ShowWindow, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,6 +44,8 @@ pub struct RobloxInstanceInfo {
     pub username: Option<String>,
     pub auto_rejoin: bool,
     pub relaunch_count: u32,
+    pub status_note: Option<String>,
+    pub waiting_for_network: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -471,6 +473,8 @@ pub fn list_roblox_instances() -> Vec<RobloxInstanceInfo> {
                             username: None,
                             auto_rejoin: false,
                             relaunch_count: 0,
+                            status_note: None,
+                            waiting_for_network: false,
                         },
                     );
                 }
@@ -511,12 +515,27 @@ pub fn list_roblox_instances() -> Vec<RobloxInstanceInfo> {
                 username: None,
                 auto_rejoin: false,
                 relaunch_count: 0,
+                status_note: None,
+                waiting_for_network: false,
             });
         }
     }
 
     result.sort_by(|a, b| b.uptime_sec.cmp(&a.uptime_sec).then(a.pid.cmp(&b.pid)));
     result
+}
+
+pub fn is_window_hung(hwnd_val: usize) -> bool {
+    if hwnd_val == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_val as *mut c_void);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        IsHungAppWindow(hwnd).as_bool()
+    }
 }
 
 pub fn focus_window(hwnd_val: usize) -> Result<(), String> {

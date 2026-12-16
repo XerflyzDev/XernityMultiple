@@ -16,6 +16,7 @@ import type {
   DiscordRpcStatus,
   MultiRobloxStatus,
   UpdateCheckResult,
+  WatchdogSummary,
 } from "../types";
 
 export type NavTab = "accounts" | "instances" | "servers" | "settings";
@@ -33,6 +34,7 @@ interface SidebarProps {
   selectedCount: number;
   instanceCount: number;
   rejoinCount: number;
+  watchdogSummary: WatchdogSummary | null;
   totalMemoryMb: number;
   sweeping: boolean;
   appLockEnabled: boolean;
@@ -55,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   selectedCount,
   instanceCount,
   rejoinCount,
+  watchdogSummary,
   totalMemoryMb,
   sweeping,
   appLockEnabled,
@@ -318,6 +321,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Watchdog active</span>
             <span className="font-mono tabular-nums text-foreground">
               {rejoinCount} guarded
+            </span>
+          </div>
+        )}
+        {watchdogSummary?.networkOffline && (
+          <div className="flex items-center justify-between text-muted-foreground">
+            <span>Network</span>
+            <span className="font-medium text-amber-500 flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+              Waiting for Net
             </span>
           </div>
         )}

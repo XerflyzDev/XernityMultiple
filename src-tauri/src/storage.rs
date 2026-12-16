@@ -83,6 +83,10 @@ pub struct RecentPlace {
     pub last_used: DateTime<Utc>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -90,6 +94,12 @@ pub struct AppSettings {
     pub auto_close_singleton_handles: bool,
     pub auto_tag_window_title: bool,
     pub auto_rejoin_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_rejoin_on_disconnect: bool,
+    #[serde(default = "default_true")]
+    pub auto_arrange_after_rejoin: bool,
+    #[serde(default = "default_true")]
+    pub rejoin_fallback_public: bool,
     pub minimize_to_tray: bool,
     pub global_hotkeys_enabled: bool,
     pub preferred_monitor_index: usize,
@@ -106,6 +116,9 @@ impl Default for AppSettings {
             auto_close_singleton_handles: true,
             auto_tag_window_title: true,
             auto_rejoin_enabled: false,
+            auto_rejoin_on_disconnect: true,
+            auto_arrange_after_rejoin: true,
+            rejoin_fallback_public: true,
             minimize_to_tray: true,
             global_hotkeys_enabled: true,
             preferred_monitor_index: 0,

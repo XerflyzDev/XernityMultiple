@@ -4,6 +4,7 @@ mod dpapi;
 mod hotkeys;
 mod multi_roblox;
 mod roblox_api;
+mod roblox_logs;
 mod security;
 mod storage;
 mod updater;
@@ -26,7 +27,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use updater::UpdateCheckResult;
 use uuid::Uuid;
-use watchdog::WatchdogTracker;
+use watchdog::{WatchdogSummary, WatchdogTracker};
 use window_manager::{MonitorInfo, RobloxInstallStatus, RobloxInstanceInfo};
 use zeroize::Zeroizing;
 
@@ -559,6 +560,7 @@ fn update_account_meta(
 fn remove_account(id: String, state: State<'_, AppState>) -> Result<(), String> {
     require_unlocked(&state)?;
     require_not_outdated(&state)?;
+    state.watchdog.remove_pending_by_account(&id);
     let mut store = state.store.lock().unwrap();
     store.accounts.retain(|a| a.id != id);
     storage::save_store(&store)
@@ -911,16 +913,19 @@ async fn launch_accounts(
     let enable_rejoin = req.auto_rejoin.unwrap_or(default_rejoin);
 
     // Gather selected account credentials
-    let selected: Vec<(String, String, String)> = {
+    let selected: Vec<(String, u64, String, String)> = {
         let store = state.store.lock().unwrap();
         req.account_ids
             .iter()
             .filter_map(|id| {
-                store
-                    .accounts
-                    .iter()
-                    .find(|a| &a.id == id)
-                    .map(|a| (a.id.clone(), a.username.clone(), a.cookie_encrypted.clone()))
+                store.accounts.iter().find(|a| &a.id == id).map(|a| {
+                    (
+                        a.id.clone(),
+                        a.user_id,
+                        a.username.clone(),
+                        a.cookie_encrypted.clone(),
+                    )
+                })
             })
             .collect()
     };
@@ -946,7 +951,7 @@ async fn launch_accounts(
         .map(|s| s.to_string());
 
     if let Some(share_url) = share_candidate {
-        let first_cookie = Zeroizing::new(dpapi::decrypt_string(&selected[0].2)?);
+        let first_cookie = Zeroizing::new(dpapi::decrypt_string(&selected[0].3)?);
         let resolved = roblox_api::resolve_share_link(&share_url, &first_cookie).await?;
         drop(first_cookie);
         place_input = resolved.place_id.clone();
@@ -1011,7 +1016,7 @@ async fn launch_accounts(
     let total = selected.len();
     let mut results = Vec::new();
 
-    for (idx, (acc_id, username, enc_cookie)) in selected.into_iter().enumerate() {
+    for (idx, (acc_id, user_id, username, enc_cookie)) in selected.into_iter().enumerate() {
         if state.launch_cancel.load(Ordering::SeqCst) {
             let cancel_evt = LaunchProgressEvent {
                 account_id: acc_id,
@@ -1041,6 +1046,7 @@ async fn launch_accounts(
         let _ = app.emit("launch-progress", &start_evt);
 
         let pids_before: HashSet<u32> = window_manager::list_roblox_pids().into_iter().collect();
+        let known_logs_before = roblox_logs::snapshot_player_logs();
 
         let step_result: Result<(), ApiError> = async {
             let cookie =
@@ -1065,15 +1071,21 @@ async fn launch_accounts(
                     let _ = storage::save_store(&store);
                 }
 
+                state.watchdog.remove_pending_by_account(&acc_id);
+
                 // Attach PID tracker + Auto-Tag + Auto-Rejoin Watchdog
                 watchdog::spawn_pid_attacher(
                     app.clone(),
                     pids_before,
+                    known_logs_before,
                     acc_id.clone(),
+                    user_id,
                     username.clone(),
                     target.clone(),
                     enable_rejoin,
                     auto_tag,
+                    0,
+                    None,
                     0,
                 );
 
@@ -1245,21 +1257,26 @@ fn list_monitors(state: State<'_, AppState>) -> Result<Vec<MonitorInfo>, String>
 fn list_roblox_instances(state: State<'_, AppState>) -> Result<Vec<RobloxInstanceInfo>, String> {
     require_unlocked(&state)?;
     let mut instances = window_manager::list_roblox_instances();
-    let mut guarded = 0usize;
     for inst in &mut instances {
         if let Some(sess) = state.watchdog.get_by_pid(inst.pid) {
             inst.account_id = Some(sess.account_id);
             inst.username = Some(sess.username);
             inst.auto_rejoin = sess.auto_rejoin;
             inst.relaunch_count = sess.relaunch_count;
-            if sess.auto_rejoin {
-                guarded += 1;
-            }
+            inst.status_note = sess.last_reason;
+            inst.waiting_for_network = sess.waiting_for_network;
         }
     }
     let multi_on = state.multi_engine.get_status().enabled;
-    state.sync_discord_presence(instances.len(), guarded, multi_on);
+    let summary = state.watchdog.get_watchdog_summary();
+    state.sync_discord_presence(instances.len(), summary.guarded_count, multi_on);
     Ok(instances)
+}
+
+#[tauri::command]
+fn get_watchdog_summary(state: State<'_, AppState>) -> Result<WatchdogSummary, String> {
+    require_unlocked(&state)?;
+    Ok(state.watchdog.get_watchdog_summary())
 }
 
 #[tauri::command]
@@ -1594,6 +1611,7 @@ pub fn run() {
             clear_recent_places,
             list_monitors,
             list_roblox_instances,
+            get_watchdog_summary,
             set_instance_auto_rejoin,
             focus_roblox_window,
             minimize_roblox_window,

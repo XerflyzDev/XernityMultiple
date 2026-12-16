@@ -24,6 +24,20 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
         .ok_or_else(|| "HTTP client initialization failed".to_string())
 }
 
+/// Quick 5-second connectivity probe to Roblox. Returns `true` if any HTTP response arrives
+/// (DNS + TCP + TLS to Roblox is alive), or `false` on network/DNS/timeout error.
+pub async fn check_roblox_connectivity() -> bool {
+    let Ok(client) = http_client() else {
+        return false;
+    };
+    client
+        .get("https://users.roblox.com/v1/users/1")
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .is_ok()
+}
+
 #[derive(Debug, Clone)]
 pub enum ApiError {
     AuthFailed(String),

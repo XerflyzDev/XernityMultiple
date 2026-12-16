@@ -259,6 +259,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
+
+                <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="text-[13px] font-medium text-foreground">
+                      Detect disconnects, Error 277/279/267, AFK 20-min kicks & frozen windows
+                    </div>
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
+                      Uses read-only Roblox log tailing, Roblox Presence verification, and
+                      Win32 hung-window checks to recover clients stuck on disconnect prompts
+                      or network outages.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.autoRejoinOnDisconnect}
+                    onChange={(e) =>
+                      setDraft({ ...draft, autoRejoinOnDisconnect: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-foreground shrink-0"
+                  />
+                </label>
+
+                <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="text-[13px] font-medium text-foreground">
+                      Auto-arrange windows (Auto Grid) after Auto-Rejoin
+                    </div>
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
+                      Automatically re-tiles Roblox windows on your default monitor once a
+                      rejoined client opens its window.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.autoArrangeAfterRejoin}
+                    onChange={(e) =>
+                      setDraft({ ...draft, autoArrangeAfterRejoin: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-foreground shrink-0"
+                  />
+                </label>
+
+                <label className="p-4 flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="text-[13px] font-medium text-foreground">
+                      Fallback to public server if target Job ID closes
+                    </div>
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
+                      After 2 unsuccessful attempts to rejoin a specific Server Job ID,
+                      automatically falls back to a public server in the same Place ID.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.rejoinFallbackPublic}
+                    onChange={(e) =>
+                      setDraft({ ...draft, rejoinFallbackPublic: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-foreground shrink-0"
+                  />
+                </label>
               </div>
             </section>
 
