@@ -261,3 +261,23 @@ export interface UpdateProgressEvent {
   percent: number;
   message: string;
 }
+
+export type LogLevel = "info" | "success" | "warn" | "error";
+export type LogCategory =
+  | "launch"
+  | "disconnect"
+  | "rejoin"
+  | "queue"
+  | "memory"
+  | "account"
+  | "system";
+
+export interface LogEntry {
+  id: number;
+  timestamp: string;
+  level: LogLevel;
+  category: LogCategory;
+  username: string | null;
+  placeId: string | null;
+  message: string;
+}

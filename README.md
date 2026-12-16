@@ -4,8 +4,11 @@ A lightweight, native Windows **Roblox Multi-Instance & Account Manager** built 
 
 > Clean & safe by design: XernityMultiple does **not** modify FastFlags (`ClientAppSettings.json`) or inject into Roblox client memory.
 
-## Features (v1.7.0)
+## Features (v1.8.0)
 
+- **Live Activity & Event Logs**
+  - **Persistent Overnight Event Feed**: Records launches (with mode), disconnects (Error 277/278/267/279/273, hung windows, presence drops, RAM limit restarts, unexpected exits), Auto-Rejoin recoveries & network outages, Queue Runner activity, RAM cleanups, and account status changes to a bounded `activity.log.jsonl` file (auto-rotates above 1 MB, keeping the latest 300 entries across restarts) without ever logging cookies, auth tickets, passwords, or private server link codes.
+  - **Live Filtering, Unread Alert Badge & `.txt` Export**: Stream events live into the **Activity Logs** tab with compact summary stats, category pills (`Launch`, `Disconnect`, `Rejoin`, `Queue`, `Memory`, `Account`, `System`), a **Warn & Error only** toggle, instant `@username` / Place ID / message search, unread sidebar alert counter, 2-click clear confirmation, and 1-click `.txt` export.
 - **Queue Runner, Per-Account Map Targets & Smart Server**
   - **Queue Runner (Max Concurrent + Auto-Backfill)**: Launch large batches of accounts while keeping at most `Max` (`1–30`) Roblox windows open at once. Live `Queued` / `Running` badges and Sidebar telemetry track active slots; marking an account **Finished** stops its client and automatically backfills the next queued account while skipping Finished & Banned accounts.
   - **Per-Account Map Targets**: Assign an optional Place ID, Server Job ID, or Private Server link directly to individual accounts (with 1-click **Copy from Launcher** & **Clear**), then toggle **Per-Account** on the Launch Bar so each account launches into its own map.

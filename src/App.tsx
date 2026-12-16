@@ -12,6 +12,7 @@ import type {
   DiscordRpcStatus,
   GamePreset,
   LaunchProgressEvent,
+  LogEntry,
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
@@ -28,6 +29,7 @@ import { Sidebar, type NavTab } from "./components/Sidebar";
 import { AccountsView } from "./components/AccountsView";
 import { InstancesView } from "./components/InstancesView";
 import { ServersView } from "./components/ServersView";
+import { LogsView } from "./components/LogsView";
 import { SettingsView } from "./components/SettingsView";
 import { LockScreen } from "./components/LockScreen";
 import { UpdateModal } from "./components/UpdateModal";
@@ -84,7 +86,7 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.7.1");
+  const [appVersion, setAppVersion] = useState("1.8.0");
   const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -94,6 +96,9 @@ export const App: React.FC = () => {
   const [checkingRobloxInstall, setCheckingRobloxInstall] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>("accounts");
+  const activeTabRef = useRef<NavTab>("accounts");
+  const [activityLogs, setActivityLogs] = useState<LogEntry[]>([]);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [multiStatus, setMultiStatus] = useState<MultiRobloxStatus | null>(null);
   const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus | null>(null);
   const [accounts, setAccounts] = useState<AccountPublic[]>([]);
@@ -137,6 +142,13 @@ export const App: React.FC = () => {
   const toastCounter = useRef(0);
 
   const isUnlocked = bootLoaded && (!appLock.enabled || appLock.unlocked);
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    if (activeTab === "logs") {
+      setUnreadAlerts(0);
+    }
+  }, [activeTab]);
 
   const pushToast = useCallback(
     (message: string, tone: "info" | "success" | "error" = "info") => {
@@ -182,7 +194,7 @@ export const App: React.FC = () => {
 
   const hydrateData = useCallback(async () => {
     try {
-      const [st, accs, prs, recents, sets, insts, wdSummary, mons, rpcSt, qSt, acSt] =
+      const [st, accs, prs, recents, sets, insts, wdSummary, mons, rpcSt, qSt, acSt, logs] =
         await Promise.all([
           api.getMultiRobloxStatus(),
           api.listAccounts(),
@@ -195,6 +207,7 @@ export const App: React.FC = () => {
           api.getDiscordRpcStatus(),
           api.getQueueStatus().catch(() => null),
           api.getAutoCloseStatus().catch(() => null),
+          api.listActivityLogs(300).catch(() => [] as LogEntry[]),
         ]);
       setMultiStatus(st);
       setDiscordStatus(rpcSt);
@@ -207,6 +220,7 @@ export const App: React.FC = () => {
       setMonitors(mons);
       if (qSt) setQueueStatus(qSt);
       if (acSt) setAutoCloseStatus(acSt);
+      setActivityLogs(logs);
       setSelectedMonitor(sets.preferredMonitorIndex ?? 0);
       setPlaceId(sets.lastPlaceId || "");
       setJobId(sets.lastJobId || "");
@@ -242,7 +256,7 @@ export const App: React.FC = () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.7.1"),
+          api.getAppVersion().catch(() => "1.8.0"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);
@@ -395,6 +409,19 @@ export const App: React.FC = () => {
         });
         await register<QueueStatus>("queue-status", (evt) => {
           setQueueStatus(evt.payload);
+        });
+        await register<LogEntry>("activity-log", (evt) => {
+          const entry = evt.payload;
+          setActivityLogs((prev) => [
+            entry,
+            ...prev.filter((item) => item.id !== entry.id),
+          ].slice(0, 500));
+          if (
+            (entry.level === "warn" || entry.level === "error") &&
+            activeTabRef.current !== "logs"
+          ) {
+            setUnreadAlerts((c) => c + 1);
+          }
         });
       } catch {
         // ignore if not in Tauri runtime
@@ -1051,6 +1078,36 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleExportLogs = async () => {
+    try {
+      const text = await api.exportActivityLogs();
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `xernity-logs-${dateStr}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      pushToast(`Exported xernity-logs-${dateStr}.txt`, "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleClearLogs = async () => {
+    try {
+      await api.clearActivityLogs();
+      setActivityLogs([]);
+      setUnreadAlerts(0);
+      pushToast("Activity logs cleared", "info");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
   if (!bootLoaded) {
     return <div className="h-screen w-screen bg-background" />;
   }
@@ -1095,6 +1152,7 @@ export const App: React.FC = () => {
         accountCount={accounts.length}
         selectedCount={selectedIds.size}
         instanceCount={instances.length}
+        alertCount={unreadAlerts}
         rejoinCount={rejoinCount}
         watchdogSummary={watchdogSummary}
         queueStatus={queueStatus}
@@ -1267,6 +1325,14 @@ export const App: React.FC = () => {
             onApplyPreset={handleApplyPreset}
             onRemovePreset={handleRemovePreset}
             onToast={pushToast}
+          />
+        )}
+
+        {activeTab === "logs" && (
+          <LogsView
+            logs={activityLogs}
+            onExport={handleExportLogs}
+            onClear={handleClearLogs}
           />
         )}
 

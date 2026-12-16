@@ -506,17 +506,26 @@ pub fn spawn_pid_attacher(
         let Some(pid) = bound_pid else {
             let state = app.state::<AppState>();
             state.watchdog.cancel_pending_claim(claim_seq);
+            let msg = format!(
+                "Timed out waiting for Roblox client to start for @{}",
+                username
+            );
+            state.activity_log.record(
+                Some(&app),
+                "error",
+                "launch",
+                Some(username.clone()),
+                Some(target.place_id.clone()),
+                msg.clone(),
+            );
             let _ = app.emit(
                 "watchdog-event",
                 WatchdogEvent {
                     account_id,
-                    username: username.clone(),
+                    username,
                     place_id: target.place_id,
                     status: "error".to_string(),
-                    message: format!(
-                        "Timed out waiting for Roblox client to start for @{}",
-                        username
-                    ),
+                    message: msg,
                 },
             );
             return;
@@ -620,6 +629,13 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 let closed = window_manager::close_all_roblox().unwrap_or(0);
                 let q_status = state.queue.status(&state.watchdog);
                 let _ = app.emit("queue-status", &q_status);
+                let msg = format!(
+                    "Auto-Close timer expired — closed {} Roblox client(s)",
+                    closed
+                );
+                state
+                    .activity_log
+                    .record(Some(&app), "info", "system", None, None, msg.clone());
                 let _ = app.emit(
                     "watchdog-event",
                     WatchdogEvent {
@@ -627,10 +643,7 @@ pub fn start_watchdog_loop(app: AppHandle) {
                         username: String::new(),
                         place_id: String::new(),
                         status: "rejoining".to_string(),
-                        message: format!(
-                            "Auto-Close timer expired — closed {} Roblox client(s)",
-                            closed
-                        ),
+                        message: msg,
                     },
                 );
                 continue;
@@ -691,7 +704,22 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 && last_ram_trim.elapsed()
                     >= Duration::from_secs(ram_cleanup_interval_mins.saturating_mul(60))
             {
-                let _ = window_manager::trim_roblox_memory();
+                if let Ok(res) = window_manager::trim_roblox_memory() {
+                    if res.freed_mb >= 10.0 {
+                        let state = app.state::<AppState>();
+                        state.activity_log.record(
+                            Some(&app),
+                            "info",
+                            "memory",
+                            None,
+                            None,
+                            format!(
+                                "Periodic RAM cleanup freed {:.1} MB across {} client(s)",
+                                res.freed_mb, res.trimmed_count
+                            ),
+                        );
+                    }
+                }
                 last_ram_trim = Instant::now();
             }
 
@@ -728,6 +756,17 @@ pub fn start_watchdog_loop(app: AppHandle) {
                         if window_manager::minimize_window(hwnd).is_ok() {
                             let state = app.state::<AppState>();
                             state.watchdog.mark_auto_minimized(sess.pid);
+                            state.activity_log.record(
+                                Some(&app),
+                                "info",
+                                "system",
+                                Some(sess.username.clone()),
+                                Some(sess.target.place_id.clone()),
+                                format!(
+                                    "Auto-minimized window for @{} (PID {})",
+                                    sess.username, sess.pid
+                                ),
+                            );
                         }
                     }
 
@@ -753,6 +792,14 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     state
                                         .watchdog
                                         .queue_rejoin_from_session(sess.pid, reason.clone());
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "warn",
+                                        "disconnect",
+                                        Some(sess.username.clone()),
+                                        Some(sess.target.place_id.clone()),
+                                        format!("@{} {} — restarting client", sess.username, reason),
+                                    );
                                 }
                                 let _ = app.emit(
                                     "watchdog-event",
@@ -804,6 +851,25 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     state
                                         .watchdog
                                         .disable_auto_rejoin_with_reason(sess.pid, reason.clone());
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "warn",
+                                        "disconnect",
+                                        Some(sess.username.clone()),
+                                        Some(sess.target.place_id.clone()),
+                                        format!("@{} disconnected: {}", sess.username, reason),
+                                    );
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "error",
+                                        "rejoin",
+                                        Some(sess.username.clone()),
+                                        Some(sess.target.place_id.clone()),
+                                        format!(
+                                            "Auto-Rejoin stopped for @{}: {}",
+                                            sess.username, reason
+                                        ),
+                                    );
                                     let _ = app.emit(
                                         "watchdog-event",
                                         WatchdogEvent {
@@ -826,6 +892,14 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     state
                                         .watchdog
                                         .queue_rejoin_from_session(sess.pid, reason.clone());
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "warn",
+                                        "disconnect",
+                                        Some(sess.username.clone()),
+                                        Some(sess.target.place_id.clone()),
+                                        format!("@{} disconnected: {}", sess.username, reason),
+                                    );
                                 }
                                 let _ = app.emit(
                                     "watchdog-event",
@@ -858,6 +932,17 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                 state
                                     .watchdog
                                     .queue_rejoin_from_session(sess.pid, reason.clone());
+                                state.activity_log.record(
+                                    Some(&app),
+                                    "warn",
+                                    "disconnect",
+                                    Some(sess.username.clone()),
+                                    Some(sess.target.place_id.clone()),
+                                    format!(
+                                        "@{} window froze (Not Responding) — restarting",
+                                        sess.username
+                                    ),
+                                );
                             }
                             let _ = app.emit(
                                 "watchdog-event",
@@ -885,9 +970,31 @@ pub fn start_watchdog_loop(app: AppHandle) {
                     state
                         .watchdog
                         .queue_rejoin_from_session(sess.pid, "Client closed unexpectedly".to_string());
+                    state.activity_log.record(
+                        Some(&app),
+                        "warn",
+                        "disconnect",
+                        Some(sess.username.clone()),
+                        Some(sess.target.place_id.clone()),
+                        format!(
+                            "@{} client exited unexpectedly — queuing Auto-Rejoin",
+                            sess.username
+                        ),
+                    );
                 } else {
                     let state = app.state::<AppState>();
                     state.watchdog.mark_manually_closed(sess.pid);
+                    state.activity_log.record(
+                        Some(&app),
+                        "warn",
+                        "disconnect",
+                        Some(sess.username.clone()),
+                        Some(sess.target.place_id.clone()),
+                        format!(
+                            "@{} client closed unexpectedly (Auto-Rejoin off)",
+                            sess.username
+                        ),
+                    );
                 }
             }
 
@@ -962,6 +1069,17 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                                 sess.pid,
                                                 reason.clone(),
                                             );
+                                            state.activity_log.record(
+                                                Some(&app),
+                                                "warn",
+                                                "disconnect",
+                                                Some(sess.username.clone()),
+                                                Some(sess.target.place_id.clone()),
+                                                format!(
+                                                    "@{} disconnected (left in-game presence) — restarting",
+                                                    sess.username
+                                                ),
+                                            );
                                         }
                                         let _ = app.emit(
                                             "watchdog-event",
@@ -1004,6 +1122,20 @@ pub fn start_watchdog_loop(app: AppHandle) {
                         state.watchdog.set_network_offline(true)
                     };
                     if !was_offline {
+                        {
+                            let state = app.state::<AppState>();
+                            state.activity_log.record(
+                                Some(&app),
+                                "warn",
+                                "rejoin",
+                                None,
+                                None,
+                                format!(
+                                    "Network offline — holding {} client(s) in rejoin queue",
+                                    initial_pending.len()
+                                ),
+                            );
+                        }
                         let _ = app.emit(
                             "watchdog-event",
                             WatchdogEvent {
@@ -1024,6 +1156,20 @@ pub fn start_watchdog_loop(app: AppHandle) {
                         state.watchdog.set_network_offline(false)
                     };
                     if was_offline {
+                        {
+                            let state = app.state::<AppState>();
+                            state.activity_log.record(
+                                Some(&app),
+                                "info",
+                                "rejoin",
+                                None,
+                                None,
+                                format!(
+                                    "Internet restored — rejoining {} queued client(s)",
+                                    initial_pending.len()
+                                ),
+                            );
+                        }
                         let _ = app.emit(
                             "watchdog-event",
                             WatchdogEvent {
@@ -1096,6 +1242,20 @@ pub fn start_watchdog_loop(app: AppHandle) {
                             next_job_attempts = 0;
                             effective_reason =
                                 "Falling back from unavailable Job ID to public server".to_string();
+                            {
+                                let state = app.state::<AppState>();
+                                state.activity_log.record(
+                                    Some(&app),
+                                    "info",
+                                    "rejoin",
+                                    Some(item.username.clone()),
+                                    Some(target.place_id.clone()),
+                                    format!(
+                                        "@{} Job ID unavailable — falling back to public server",
+                                        item.username
+                                    ),
+                                );
+                            }
                             let _ = app.emit(
                                 "watchdog-event",
                                 WatchdogEvent {
@@ -1164,6 +1324,20 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     target.place_id.clone(),
                                 );
                                 let next_count = item.relaunch_count + 1;
+                                {
+                                    let state = app.state::<AppState>();
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "success",
+                                        "rejoin",
+                                        Some(item.username.clone()),
+                                        Some(target.place_id.clone()),
+                                        format!(
+                                            "Auto-Rejoin relaunched @{} into Place {} (attempt #{})",
+                                            item.username, target.place_id, next_count
+                                        ),
+                                    );
+                                }
                                 spawn_pid_attacher(
                                     app.clone(),
                                     pids_before,
@@ -1197,15 +1371,39 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                 {
                                     let state = app.state::<AppState>();
                                     state.watchdog.remove_pending_by_account(&item.account_id);
-                                    let mut store = state.store.lock().unwrap();
-                                    if let Some(acc) = store
-                                        .accounts
-                                        .iter_mut()
-                                        .find(|a| a.id == item.account_id)
                                     {
-                                        acc.is_valid = false;
-                                        let _ = storage::save_store(&store);
+                                        let mut store = state.store.lock().unwrap();
+                                        if let Some(acc) = store
+                                            .accounts
+                                            .iter_mut()
+                                            .find(|a| a.id == item.account_id)
+                                        {
+                                            acc.is_valid = false;
+                                            let _ = storage::save_store(&store);
+                                        }
                                     }
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "warn",
+                                        "account",
+                                        Some(item.username.clone()),
+                                        None,
+                                        format!(
+                                            "Cookie expired for @{} — re-login required",
+                                            item.username
+                                        ),
+                                    );
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "error",
+                                        "rejoin",
+                                        Some(item.username.clone()),
+                                        Some(target.place_id.clone()),
+                                        format!(
+                                            "Auto-Rejoin stopped for @{} (cookie expired): {}",
+                                            item.username, e
+                                        ),
+                                    );
                                 }
                                 let _ = app.emit(
                                     "watchdog-event",
@@ -1230,6 +1428,17 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                         state.watchdog.set_network_offline(true)
                                     };
                                     if !was_off {
+                                        {
+                                            let state = app.state::<AppState>();
+                                            state.activity_log.record(
+                                                Some(&app),
+                                                "warn",
+                                                "rejoin",
+                                                None,
+                                                None,
+                                                "Network offline mid-rejoin — holding queued clients in rejoin queue",
+                                            );
+                                        }
                                         let _ = app.emit(
                                             "watchdog-event",
                                             WatchdogEvent {
@@ -1248,6 +1457,17 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                 if failures >= MAX_REJOIN_FAILURES {
                                     let state = app.state::<AppState>();
                                     state.watchdog.remove_pending_by_account(&item.account_id);
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "error",
+                                        "rejoin",
+                                        Some(item.username.clone()),
+                                        Some(target.place_id.clone()),
+                                        format!(
+                                            "Auto-Rejoin stopped for @{} after {} consecutive failures: {}",
+                                            item.username, failures, e
+                                        ),
+                                    );
                                     let _ = app.emit(
                                         "watchdog-event",
                                         WatchdogEvent {
@@ -1266,6 +1486,17 @@ pub fn start_watchdog_loop(app: AppHandle) {
                                     state
                                         .watchdog
                                         .update_pending_failure(&item.account_id, failures);
+                                    state.activity_log.record(
+                                        Some(&app),
+                                        "warn",
+                                        "rejoin",
+                                        Some(item.username.clone()),
+                                        Some(target.place_id.clone()),
+                                        format!(
+                                            "Auto-Rejoin failed for @{} ({}/{} — will retry): {}",
+                                            item.username, failures, MAX_REJOIN_FAILURES, e
+                                        ),
+                                    );
                                     let _ = app.emit(
                                         "watchdog-event",
                                         WatchdogEvent {

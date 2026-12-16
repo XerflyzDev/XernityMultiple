@@ -3,6 +3,7 @@ import {
   Users,
   AppWindow,
   Server,
+  ScrollText,
   Settings,
   Unlock,
   ShieldCheck,
@@ -29,7 +30,7 @@ function formatCountdown(sec: number): string {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export type NavTab = "accounts" | "instances" | "servers" | "settings";
+export type NavTab = "accounts" | "instances" | "servers" | "logs" | "settings";
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -43,6 +44,7 @@ interface SidebarProps {
   accountCount: number;
   selectedCount: number;
   instanceCount: number;
+  alertCount: number;
   rejoinCount: number;
   watchdogSummary: WatchdogSummary | null;
   queueStatus: QueueStatus | null;
@@ -68,6 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accountCount,
   selectedCount,
   instanceCount,
+  alertCount,
   rejoinCount,
   watchdogSummary,
   queueStatus,
@@ -87,6 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     label: string;
     icon: React.ReactNode;
     badge?: string | number;
+    badgeAlert?: boolean;
   }[] = [
     {
       id: "accounts",
@@ -104,6 +108,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: "servers",
       label: "Servers & Presets",
       icon: <Server className="w-4 h-4" />,
+    },
+    {
+      id: "logs",
+      label: "Activity Logs",
+      icon: <ScrollText className="w-4 h-4" />,
+      badge: activeTab !== "logs" && alertCount > 0 ? alertCount : undefined,
+      badgeAlert: activeTab !== "logs" && alertCount > 0,
     },
     {
       id: "settings",
@@ -301,6 +312,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className={`px-1.5 py-0.5 text-[11px] font-mono tabular-nums rounded ${
                       active
                         ? "bg-primary text-primary-foreground"
+                        : item.badgeAlert
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30"
                         : "bg-muted text-muted-foreground"
                     }`}
                   >

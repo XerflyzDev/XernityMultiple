@@ -1,3 +1,4 @@
+mod activity_log;
 mod browser_login;
 mod discord_rpc;
 mod dpapi;
@@ -12,6 +13,7 @@ mod updater;
 mod watchdog;
 mod window_manager;
 
+use activity_log::{ActivityLogger, LogEntry};
 use chrono::Utc;
 use discord_rpc::{DiscordRpcManager, DiscordRpcStatus};
 use multi_roblox::{MultiRobloxEngine, MultiRobloxStatus};
@@ -45,6 +47,7 @@ pub struct AppState {
     pub watchdog: WatchdogTracker,
     pub queue: QueueManager,
     pub discord_rpc: DiscordRpcManager,
+    pub activity_log: ActivityLogger,
     pub unlocked: AtomicBool,
     pub update_required: AtomicBool,
     pub launch_cancel: AtomicBool,
@@ -349,6 +352,7 @@ fn get_multi_roblox_status(state: State<'_, AppState>) -> Result<MultiRobloxStat
 #[tauri::command]
 fn toggle_multi_roblox(
     enabled: bool,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<MultiRobloxStatus, String> {
     require_unlocked(&state)?;
@@ -358,6 +362,18 @@ fn toggle_multi_roblox(
         store.settings.multi_roblox_enabled = enabled;
         let _ = storage::save_store(&store);
     }
+    state.activity_log.record(
+        Some(&app),
+        "info",
+        "system",
+        None,
+        None,
+        if enabled {
+            "Multi-Roblox enabled"
+        } else {
+            "Multi-Roblox disabled"
+        },
+    );
     Ok(status)
 }
 
@@ -433,6 +449,7 @@ async fn add_account_by_cookie(
     cookie: String,
     group: Option<String>,
     notes: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AccountPublic, String> {
     require_unlocked(&state)?;
@@ -444,9 +461,26 @@ async fn add_account_by_cookie(
     let encrypted = dpapi::encrypt_string(&clean)?;
     drop(clean);
 
-    let mut store = state.store.lock().unwrap();
-    let (res, _) = store.upsert_account(&user, encrypted, group.as_deref(), notes.as_deref());
-    storage::save_store(&store)?;
+    let (res, was_updated) = {
+        let mut store = state.store.lock().unwrap();
+        let out = store.upsert_account(&user, encrypted, group.as_deref(), notes.as_deref());
+        storage::save_store(&store)?;
+        out
+    };
+
+    state.activity_log.record(
+        Some(&app),
+        "success",
+        "account",
+        Some(res.username.clone()),
+        None,
+        if was_updated {
+            format!("Updated @{} via cookie", res.username)
+        } else {
+            format!("Added @{} via cookie", res.username)
+        },
+    );
+
     Ok(res)
 }
 
@@ -522,6 +556,18 @@ async fn bulk_import_cookies(
             }
         }
     }
+
+    state.activity_log.record(
+        Some(&app),
+        if failed == 0 { "success" } else { "warn" },
+        "account",
+        None,
+        None,
+        format!(
+            "Bulk cookie import: +{} added, {} updated, {} failed",
+            added, updated, failed
+        ),
+    );
 
     Ok(BulkImportResult {
         added,
@@ -614,6 +660,19 @@ fn set_account_finished(
         let _ = app.emit("queue-status", &q_status);
     }
 
+    state.activity_log.record(
+        Some(&app),
+        if finished { "success" } else { "info" },
+        "account",
+        Some(res.username.clone()),
+        None,
+        if finished {
+            format!("Marked @{} as Finished", res.username)
+        } else {
+            format!("Unmarked @{} as Finished", res.username)
+        },
+    );
+
     Ok(res)
 }
 
@@ -629,7 +688,10 @@ fn remove_account(id: String, state: State<'_, AppState>) -> Result<(), String> 
 }
 
 #[tauri::command]
-async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<AccountPublic>, String> {
+async fn refresh_accounts_status(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<AccountPublic>, String> {
     require_unlocked(&state)?;
     let snapshot: Vec<(String, u64, String)> = {
         let store = state.store.lock().unwrap();
@@ -682,35 +744,70 @@ async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<Accou
     .unwrap_or_default();
     drop(first_valid_cookie);
 
-    let mut store = state.store.lock().unwrap();
-    for (id, outcome, ban_status) in updates {
-        if let Some(acc) = store.accounts.iter_mut().find(|a| a.id == id) {
-            match outcome {
-                RefreshOutcome::Valid(u) => {
-                    acc.is_valid = true;
-                    acc.username = u.name;
-                    acc.display_name = u.display_name;
-                    if let Some(clean_avatar) = roblox_api::sanitize_asset_url(u.avatar_url) {
-                        acc.avatar_url = Some(clean_avatar);
+    let mut newly_banned: Vec<String> = Vec::new();
+    let mut newly_expired: Vec<String> = Vec::new();
+    let result_accounts = {
+        let mut store = state.store.lock().unwrap();
+        for (id, outcome, ban_status) in updates {
+            if let Some(acc) = store.accounts.iter_mut().find(|a| a.id == id) {
+                let was_valid = acc.is_valid;
+                let was_banned = acc.is_banned;
+                match outcome {
+                    RefreshOutcome::Valid(u) => {
+                        acc.is_valid = true;
+                        acc.username = u.name;
+                        acc.display_name = u.display_name;
+                        if let Some(clean_avatar) = roblox_api::sanitize_asset_url(u.avatar_url) {
+                            acc.avatar_url = Some(clean_avatar);
+                        }
+                    }
+                    RefreshOutcome::Invalid => {
+                        acc.is_valid = false;
+                        if was_valid {
+                            newly_expired.push(acc.username.clone());
+                        }
+                    }
+                    RefreshOutcome::TransientUnchanged => {}
+                }
+                if let Some(banned) = ban_status {
+                    acc.is_banned = banned;
+                    if banned && !was_banned {
+                        newly_banned.push(acc.username.clone());
                     }
                 }
-                RefreshOutcome::Invalid => {
-                    acc.is_valid = false;
+                if let Some(p) = presences.iter().find(|p| p.user_id == acc.user_id) {
+                    acc.presence_type = Some(p.user_presence_type);
+                    acc.last_location = p.last_location.clone();
                 }
-                RefreshOutcome::TransientUnchanged => {}
-            }
-            if let Some(banned) = ban_status {
-                acc.is_banned = banned;
-            }
-            if let Some(p) = presences.iter().find(|p| p.user_id == acc.user_id) {
-                acc.presence_type = Some(p.user_presence_type);
-                acc.last_location = p.last_location.clone();
             }
         }
+
+        let _ = storage::save_store(&store);
+        store.accounts.iter().map(AccountPublic::from).collect()
+    };
+
+    for uname in newly_banned {
+        state.activity_log.record(
+            Some(&app),
+            "warn",
+            "account",
+            Some(uname.clone()),
+            None,
+            format!("Account @{} flagged as Banned", uname),
+        );
+    }
+    for uname in newly_expired {
+        state.activity_log.record(
+            Some(&app),
+            "warn",
+            "account",
+            Some(uname.clone()),
+            None,
+            format!("Account @{} cookie marked Expired", uname),
+        );
     }
 
-    let _ = storage::save_store(&store);
-    Ok(store.accounts.iter().map(AccountPublic::from).collect())
+    Ok(result_accounts)
 }
 
 // ─── Encrypted Backup / Restore ──────────────────────────────────────────────
@@ -1109,6 +1206,7 @@ async fn launch_accounts(
 
     let total = selected.len();
     let mut results = Vec::new();
+    let mut cancelled_count = 0usize;
 
     for (idx, acc) in selected.into_iter().enumerate() {
         let acc_id = acc.id;
@@ -1117,6 +1215,7 @@ async fn launch_accounts(
         let enc_cookie = acc.enc_cookie;
 
         if state.launch_cancel.load(Ordering::SeqCst) {
+            cancelled_count += 1;
             let cancel_evt = LaunchProgressEvent {
                 account_id: acc_id,
                 username: username.clone(),
@@ -1158,11 +1257,23 @@ async fn launch_accounts(
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false);
 
-        let step_result: Result<roblox_api::ParsedLaunchTarget, ApiError> = async {
+        let used_per_account = use_per_account && (has_assigned_place || has_assigned_priv);
+        let fallback_place_id = global_target
+            .as_ref()
+            .map(|t| t.place_id.clone())
+            .or_else(|| {
+                acc.assigned_place_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+                    .map(str::to_string)
+            });
+
+        let step_result: Result<(roblox_api::ParsedLaunchTarget, bool), ApiError> = async {
             let cookie =
                 Zeroizing::new(dpapi::decrypt_string(&enc_cookie).map_err(ApiError::Transient)?);
 
-            let mut acc_target = if use_per_account && (has_assigned_place || has_assigned_priv) {
+            let mut acc_target = if used_per_account {
                 let mut p_in = acc.assigned_place_id.clone().unwrap_or_default();
                 let mut priv_in = acc.assigned_private_server_link.clone();
 
@@ -1201,12 +1312,19 @@ async fn launch_accounts(
                 })?
             };
 
+            let mut picked_smart = !used_per_account
+                && use_smart_server
+                && acc_target.link_code.is_none()
+                && smart_server_cache.contains_key(&acc_target.place_id);
+
             if use_smart_server && acc_target.link_code.is_none() && acc_target.job_id.is_none() {
                 if let Some(cached_job) = smart_server_cache.get(&acc_target.place_id) {
                     acc_target.job_id = Some(cached_job.clone());
+                    picked_smart = true;
                 } else if let Ok(best) = roblox_api::pick_smart_server(&acc_target.place_id).await {
                     smart_server_cache.insert(acc_target.place_id.clone(), best.id.clone());
                     acc_target.job_id = Some(best.id);
+                    picked_smart = true;
                 }
             }
 
@@ -1215,12 +1333,12 @@ async fn launch_accounts(
             let uri = roblox_api::build_roblox_launch_uri(&ticket, &acc_target)
                 .map_err(ApiError::Transient)?;
             window_manager::open_roblox_uri(&uri).map_err(ApiError::Transient)?;
-            Ok(acc_target)
+            Ok((acc_target, picked_smart))
         }
         .await;
 
         let done_evt = match step_result {
-            Ok(launched_target) => {
+            Ok((launched_target, picked_smart)) => {
                 {
                     let mut store = state.store.lock().unwrap();
                     if let Some(a) = store.accounts.iter_mut().find(|a| a.id == acc_id) {
@@ -1252,6 +1370,33 @@ async fn launch_accounts(
                     0,
                 );
 
+                let mut mode_parts: Vec<&str> = Vec::new();
+                if used_per_account {
+                    mode_parts.push("Per-Account");
+                }
+                if launched_target.link_code.is_some() {
+                    mode_parts.push("Private Server");
+                } else if picked_smart {
+                    mode_parts.push("Smart Server");
+                } else if launched_target.job_id.is_some() {
+                    mode_parts.push("Server Job");
+                } else {
+                    mode_parts.push("Public Server");
+                }
+                let mode_label = mode_parts.join(" · ");
+
+                state.activity_log.record(
+                    Some(&app),
+                    "success",
+                    "launch",
+                    Some(username.clone()),
+                    Some(launched_target.place_id.clone()),
+                    format!(
+                        "Launched @{} into Place {} ({})",
+                        username, launched_target.place_id, mode_label
+                    ),
+                );
+
                 LaunchProgressEvent {
                     account_id: acc_id.clone(),
                     username: username.clone(),
@@ -1265,20 +1410,38 @@ async fn launch_accounts(
                 }
             }
             Err(err) => {
-                if err.is_auth_failure() {
+                let is_auth = err.is_auth_failure();
+                let err_msg = err.into_message();
+                if is_auth {
                     let mut store = state.store.lock().unwrap();
                     if let Some(a) = store.accounts.iter_mut().find(|a| a.id == acc_id) {
                         a.is_valid = false;
                         let _ = storage::save_store(&store);
                     }
+                    state.activity_log.record(
+                        Some(&app),
+                        "warn",
+                        "account",
+                        Some(username.clone()),
+                        None,
+                        format!("Cookie expired for @{} — re-login required", username),
+                    );
                 }
+                state.activity_log.record(
+                    Some(&app),
+                    "error",
+                    "launch",
+                    Some(username.clone()),
+                    fallback_place_id,
+                    format!("Launch failed for @{}: {}", username, err_msg),
+                );
                 LaunchProgressEvent {
                     account_id: acc_id.clone(),
                     username: username.clone(),
                     index: idx + 1,
                     total,
                     status: "error".to_string(),
-                    message: err.into_message(),
+                    message: err_msg,
                 }
             }
         };
@@ -1297,6 +1460,20 @@ async fn launch_accounts(
                 remaining -= step;
             }
         }
+    }
+
+    if cancelled_count > 0 {
+        state.activity_log.record(
+            Some(&app),
+            "warn",
+            "launch",
+            None,
+            global_target.as_ref().map(|t| t.place_id.clone()),
+            format!(
+                "Batch launch cancelled ({} remaining account(s) skipped)",
+                cancelled_count
+            ),
+        );
     }
 
     state.launch_cancel.store(false, Ordering::SeqCst);
@@ -1482,10 +1659,27 @@ fn rename_roblox_window(
 }
 
 #[tauri::command]
-fn close_roblox_instance(pid: u32, state: State<'_, AppState>) -> Result<(), String> {
+fn close_roblox_instance(
+    pid: u32,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     require_unlocked(&state)?;
+    let tracked_user = state.watchdog.get_by_pid(pid).map(|s| s.username);
     state.watchdog.mark_manually_closed(pid);
-    window_manager::close_process(pid)
+    window_manager::close_process(pid)?;
+    state.activity_log.record(
+        Some(&app),
+        "info",
+        "system",
+        tracked_user.clone(),
+        None,
+        match tracked_user {
+            Some(u) => format!("Terminated Roblox client for @{} (PID {})", u, pid),
+            None => format!("Terminated Roblox client (PID {})", pid),
+        },
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -1496,7 +1690,16 @@ fn close_all_roblox_instances(app: AppHandle, state: State<'_, AppState>) -> Res
     state.discord_rpc.set_current_game(None, None);
     let q_status = state.queue.status(&state.watchdog);
     let _ = app.emit("queue-status", &q_status);
-    window_manager::close_all_roblox()
+    let closed = window_manager::close_all_roblox()?;
+    state.activity_log.record(
+        Some(&app),
+        "info",
+        "system",
+        None,
+        None,
+        format!("Terminated all Roblox clients ({} closed)", closed),
+    );
+    Ok(closed)
 }
 
 #[tauri::command]
@@ -1506,9 +1709,28 @@ fn minimize_all_roblox_instances(state: State<'_, AppState>) -> Result<usize, St
 }
 
 #[tauri::command]
-fn trim_roblox_memory(state: State<'_, AppState>) -> Result<MemoryTrimResult, String> {
+fn trim_roblox_memory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MemoryTrimResult, String> {
     require_unlocked(&state)?;
-    window_manager::trim_roblox_memory()
+    let res = window_manager::trim_roblox_memory()?;
+    state.activity_log.record(
+        Some(&app),
+        "info",
+        "memory",
+        None,
+        None,
+        if res.trimmed_count > 0 {
+            format!(
+                "Manual RAM cleanup trimmed {} client(s), freed {:.1} MB",
+                res.trimmed_count, res.freed_mb
+            )
+        } else {
+            "Manual RAM cleanup: no active Roblox clients".to_string()
+        },
+    );
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1560,6 +1782,18 @@ fn start_queue(
 
     let status = state.queue.status(&state.watchdog);
     let _ = app.emit("queue-status", &status);
+    state.activity_log.record(
+        Some(&app),
+        "info",
+        "queue",
+        None,
+        None,
+        format!(
+            "Queue Runner started ({} queued, max {} concurrent)",
+            status.queued_account_ids.len(),
+            status.max_concurrent
+        ),
+    );
     Ok(status)
 }
 
@@ -1569,6 +1803,14 @@ fn stop_queue(app: AppHandle, state: State<'_, AppState>) -> Result<QueueStatus,
     state.queue.stop();
     let status = state.queue.status(&state.watchdog);
     let _ = app.emit("queue-status", &status);
+    state.activity_log.record(
+        Some(&app),
+        "info",
+        "queue",
+        None,
+        None,
+        "Queue Runner stopped",
+    );
     Ok(status)
 }
 
@@ -1581,10 +1823,48 @@ fn get_queue_status(state: State<'_, AppState>) -> Result<QueueStatus, String> {
 #[tauri::command]
 fn set_auto_close_timer(
     minutes: u64,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AutoCloseStatus, String> {
     require_unlocked(&state)?;
-    Ok(state.queue.set_auto_close_timer(minutes))
+    let status = state.queue.set_auto_close_timer(minutes);
+    let msg = if status.active {
+        let clamped = minutes.min(10_080);
+        if clamped >= 60 && clamped % 60 == 0 {
+            format!("Auto-Close timer armed for {}h", clamped / 60)
+        } else {
+            format!("Auto-Close timer armed for {}m", clamped)
+        }
+    } else {
+        "Auto-Close timer cancelled".to_string()
+    };
+    state
+        .activity_log
+        .record(Some(&app), "info", "system", None, None, msg);
+    Ok(status)
+}
+
+// ─── Activity Logs Commands ──────────────────────────────────────────────────
+
+#[tauri::command]
+fn list_activity_logs(
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<LogEntry>, String> {
+    require_unlocked(&state)?;
+    Ok(state.activity_log.list(limit.unwrap_or(300)))
+}
+
+#[tauri::command]
+fn clear_activity_logs(state: State<'_, AppState>) -> Result<(), String> {
+    require_unlocked(&state)?;
+    state.activity_log.clear()
+}
+
+#[tauri::command]
+fn export_activity_logs(state: State<'_, AppState>) -> Result<String, String> {
+    require_unlocked(&state)?;
+    Ok(state.activity_log.export_text())
 }
 
 #[tauri::command]
@@ -1664,6 +1944,15 @@ pub fn run() {
     }
     let starts_unlocked = !loaded_store.app_lock.enabled;
     let discord_rpc = DiscordRpcManager::new();
+    let activity_log = ActivityLogger::new();
+    activity_log.record(
+        None,
+        "info",
+        "system",
+        None,
+        None,
+        format!("XernityMultiple v{} started", env!("CARGO_PKG_VERSION")),
+    );
 
     let app_state = AppState {
         store: Mutex::new(loaded_store),
@@ -1671,6 +1960,7 @@ pub fn run() {
         watchdog: WatchdogTracker::new(),
         queue: QueueManager::new(),
         discord_rpc,
+        activity_log,
         unlocked: AtomicBool::new(starts_unlocked),
         update_required: AtomicBool::new(false),
         launch_cancel: AtomicBool::new(false),
@@ -1756,9 +2046,23 @@ pub fn run() {
                         let state = app.state::<AppState>();
                         let next_enabled = !state.multi_engine.get_status().enabled;
                         state.multi_engine.set_enabled(next_enabled);
-                        let mut store = state.store.lock().unwrap();
-                        store.settings.multi_roblox_enabled = next_enabled;
-                        let _ = storage::save_store(&store);
+                        {
+                            let mut store = state.store.lock().unwrap();
+                            store.settings.multi_roblox_enabled = next_enabled;
+                            let _ = storage::save_store(&store);
+                        }
+                        state.activity_log.record(
+                            Some(app),
+                            "info",
+                            "system",
+                            None,
+                            None,
+                            if next_enabled {
+                                "Multi-Roblox enabled (via tray)"
+                            } else {
+                                "Multi-Roblox disabled (via tray)"
+                            },
+                        );
                     }
                     "arrange_grid" => {
                         let mon_idx = app
@@ -1786,7 +2090,15 @@ pub fn run() {
                         state.discord_rpc.set_current_game(None, None);
                         let q_status = state.queue.status(&state.watchdog);
                         let _ = app.emit("queue-status", &q_status);
-                        let _ = window_manager::close_all_roblox();
+                        let closed = window_manager::close_all_roblox().unwrap_or(0);
+                        state.activity_log.record(
+                            Some(app),
+                            "info",
+                            "system",
+                            None,
+                            None,
+                            format!("Terminated all Roblox clients via tray ({} closed)", closed),
+                        );
                     }
                     "quit" => {
                         app.exit(0);
@@ -1892,6 +2204,9 @@ pub fn run() {
             get_queue_status,
             set_auto_close_timer,
             get_auto_close_status,
+            list_activity_logs,
+            clear_activity_logs,
+            export_activity_logs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running XernityMultiple");

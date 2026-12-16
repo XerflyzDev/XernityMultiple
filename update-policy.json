@@ -1,8 +1,8 @@
 {
   "minVersion": "1.5.0",
-  "latestVersion": "1.7.1",
+  "latestVersion": "1.8.0",
   "releaseUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest",
   "downloadUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/XernityMultiple.exe",
   "checksumUrl": "https://github.com/XerflyzDev/XernityMultiple/releases/latest/download/SHA256SUMS.txt",
-  "message": "Update to v1.7.1 for Automatic Discord Rich Presence Game Detection on Every Launch, Queue Runner & Auto-Rejoin."
+  "message": "Update to v1.8.0 for Live Activity & Event Logs with persistent overnight history, category/search filters, unread alert badge, and .txt export."
 }

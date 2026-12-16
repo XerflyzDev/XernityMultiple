@@ -10,6 +10,7 @@ import type {
   GamePreset,
   LaunchProgressEvent,
   LaunchRequest,
+  LogEntry,
   MemoryTrimResult,
   MonitorInfo,
   MultiRobloxStatus,
@@ -186,4 +187,10 @@ export const api = {
   setAutoCloseTimer: (minutes: number) =>
     invoke<AutoCloseStatus>("set_auto_close_timer", { minutes }),
   getAutoCloseStatus: () => invoke<AutoCloseStatus>("get_auto_close_status"),
+
+  // Activity Logs
+  listActivityLogs: (limit?: number) =>
+    invoke<LogEntry[]>("list_activity_logs", { limit: limit ?? null }),
+  clearActivityLogs: () => invoke<void>("clear_activity_logs"),
+  exportActivityLogs: () => invoke<string>("export_activity_logs"),
 };

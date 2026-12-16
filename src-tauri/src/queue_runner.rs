@@ -370,6 +370,17 @@ pub fn start_queue_loop(app: AppHandle) {
                         state.queue.finish_if_idle(gen, active_ids.len())
                     };
                     if finished {
+                        {
+                            let state = app.state::<AppState>();
+                            state.activity_log.record(
+                                Some(&app),
+                                "info",
+                                "queue",
+                                None,
+                                None,
+                                "Queue Runner completed all queued accounts",
+                            );
+                        }
                         emit_queue_status(&app);
                     }
                     break;
@@ -425,8 +436,23 @@ pub fn start_queue_loop(app: AppHandle) {
                 };
 
                 if finished || is_banned || !is_valid {
+                    let skip_reason = if finished {
+                        "marked Finished"
+                    } else if is_banned {
+                        "account Banned"
+                    } else {
+                        "cookie Expired"
+                    };
                     let state = app.state::<AppState>();
                     state.queue.record_skipped(gen);
+                    state.activity_log.record(
+                        Some(&app),
+                        "warn",
+                        "queue",
+                        Some(username.clone()),
+                        None,
+                        format!("Queue skipped @{} ({})", username, skip_reason),
+                    );
                     emit_queue_status(&app);
                     continue;
                 }
@@ -441,8 +467,9 @@ pub fn start_queue_loop(app: AppHandle) {
                     .map(|s| !s.trim().is_empty())
                     .unwrap_or(false);
 
-                let (mut place_in, job_in, mut priv_in) =
-                    if config.use_per_account_targets && (has_assigned_place || has_assigned_priv) {
+                let used_per_account =
+                    config.use_per_account_targets && (has_assigned_place || has_assigned_priv);
+                let (mut place_in, job_in, mut priv_in) = if used_per_account {
                         (
                             assigned_place.unwrap_or_default(),
                             assigned_job,
@@ -462,6 +489,14 @@ pub fn start_queue_loop(app: AppHandle) {
                     Err(e) => {
                         let state = app.state::<AppState>();
                         state.queue.record_skipped(gen);
+                        state.activity_log.record(
+                            Some(&app),
+                            "warn",
+                            "queue",
+                            Some(username.clone()),
+                            None,
+                            format!("Queue skipped @{}: {}", username, e),
+                        );
                         let _ = app.emit(
                             "watchdog-event",
                             WatchdogEvent {
@@ -500,6 +535,14 @@ pub fn start_queue_loop(app: AppHandle) {
                             drop(cookie);
                             let state = app.state::<AppState>();
                             state.queue.record_skipped(gen);
+                            state.activity_log.record(
+                                Some(&app),
+                                "warn",
+                                "queue",
+                                Some(username.clone()),
+                                None,
+                                format!("Queue skipped @{}: {}", username, e),
+                            );
                             let _ = app.emit(
                                 "watchdog-event",
                                 WatchdogEvent {
@@ -526,6 +569,14 @@ pub fn start_queue_loop(app: AppHandle) {
                         drop(cookie);
                         let state = app.state::<AppState>();
                         state.queue.record_skipped(gen);
+                        state.activity_log.record(
+                            Some(&app),
+                            "warn",
+                            "queue",
+                            Some(username.clone()),
+                            None,
+                            format!("Queue skipped @{}: {}", username, e),
+                        );
                         let _ = app.emit(
                             "watchdog-event",
                             WatchdogEvent {
@@ -542,9 +593,11 @@ pub fn start_queue_loop(app: AppHandle) {
                 };
 
                 // Smart Server: pick lowest-ping / lowest-population server when no link_code or explicit job_id
+                let mut picked_smart = false;
                 if config.smart_server && target.link_code.is_none() && target.job_id.is_none() {
                     if let Ok(best) = roblox_api::pick_smart_server(&target.place_id).await {
                         target.job_id = Some(best.id);
+                        picked_smart = true;
                     }
                 }
 
@@ -630,8 +683,34 @@ pub fn start_queue_loop(app: AppHandle) {
                         );
 
                         {
+                            let mut mode_parts: Vec<&str> = Vec::new();
+                            if used_per_account {
+                                mode_parts.push("Per-Account");
+                            }
+                            if target.link_code.is_some() {
+                                mode_parts.push("Private Server");
+                            } else if picked_smart {
+                                mode_parts.push("Smart Server");
+                            } else if target.job_id.is_some() {
+                                mode_parts.push("Server Job");
+                            } else {
+                                mode_parts.push("Public Server");
+                            }
+                            let mode_label = mode_parts.join(" · ");
+
                             let state = app.state::<AppState>();
                             state.queue.record_launched(gen);
+                            state.activity_log.record(
+                                Some(&app),
+                                "success",
+                                "launch",
+                                Some(username.clone()),
+                                Some(target.place_id.clone()),
+                                format!(
+                                    "Queue launched @{} into Place {} ({})",
+                                    username, target.place_id, mode_label
+                                ),
+                            );
                         }
                         emit_queue_status(&app);
 
@@ -652,18 +731,38 @@ pub fn start_queue_loop(app: AppHandle) {
                         }
                     }
                     Err(err) => {
-                        if err.is_auth_failure() {
+                        let is_auth = err.is_auth_failure();
+                        let err_msg = err.into_message();
+                        if is_auth {
                             let state = app.state::<AppState>();
-                            let mut store = state.store.lock().unwrap();
-                            if let Some(a) = store.accounts.iter_mut().find(|a| a.id == account_id)
                             {
-                                a.is_valid = false;
-                                let _ = storage::save_store(&store);
+                                let mut store = state.store.lock().unwrap();
+                                if let Some(a) = store.accounts.iter_mut().find(|a| a.id == account_id)
+                                {
+                                    a.is_valid = false;
+                                    let _ = storage::save_store(&store);
+                                }
                             }
+                            state.activity_log.record(
+                                Some(&app),
+                                "warn",
+                                "account",
+                                Some(username.clone()),
+                                None,
+                                format!("Cookie expired for @{} — re-login required", username),
+                            );
                         }
                         {
                             let state = app.state::<AppState>();
                             state.queue.record_skipped(gen);
+                            state.activity_log.record(
+                                Some(&app),
+                                "error",
+                                "launch",
+                                Some(username.clone()),
+                                Some(target.place_id.clone()),
+                                format!("Queue launch failed for @{}: {}", username, err_msg),
+                            );
                         }
                         let _ = app.emit(
                             "watchdog-event",
@@ -674,8 +773,7 @@ pub fn start_queue_loop(app: AppHandle) {
                                 status: "error".to_string(),
                                 message: format!(
                                     "Queue launch failed for @{}: {}",
-                                    username,
-                                    err.into_message()
+                                    username, err_msg
                                 ),
                             },
                         );

@@ -120,18 +120,37 @@ pub async fn open_roblox_login_window(app: AppHandle, group: String) -> Result<(
                             // Zero & drop plaintext cookie immediately after DPAPI encryption
                             drop(val);
 
-                            let public_acc = {
+                            let (public_acc, was_updated) = {
                                 let state = app_handle.state::<AppState>();
                                 let mut store = state.store.lock().unwrap();
-                                let (pub_copy, _) = store.upsert_account(
+                                let res = store.upsert_account(
                                     &user,
                                     encrypted,
                                     Some(&target_group),
                                     None,
                                 );
                                 let _ = crate::storage::save_store(&store);
-                                pub_copy
+                                res
                             };
+
+                            {
+                                let state = app_handle.state::<AppState>();
+                                state.activity_log.record(
+                                    Some(&app_handle),
+                                    "success",
+                                    "account",
+                                    Some(public_acc.username.clone()),
+                                    None,
+                                    if was_updated {
+                                        format!(
+                                            "Updated @{} via browser login",
+                                            public_acc.username
+                                        )
+                                    } else {
+                                        format!("Added @{} via browser login", public_acc.username)
+                                    },
+                                );
+                            }
 
                             let _ = window.clear_all_browsing_data();
                             let _ = window.close();
