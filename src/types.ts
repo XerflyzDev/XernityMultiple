@@ -18,6 +18,11 @@ export interface AccountPublic {
   lastLocation: string | null;
   createdAt: string;
   lastUsed: string | null;
+  assignedPlaceId: string | null;
+  assignedJobId: string | null;
+  assignedPrivateServerLink: string | null;
+  finished: boolean;
+  isBanned: boolean;
 }
 
 export interface GamePreset {
@@ -55,6 +60,15 @@ export interface AppSettings {
   lastPlaceId: string;
   lastJobId: string;
   lastPrivateServerLink: string;
+  maxConcurrentAccounts: number;
+  autoMinimizeEnabled: boolean;
+  autoMinimizeDelaySecs: number;
+  ramCleanupEnabled: boolean;
+  ramCleanupIntervalMins: number;
+  ramLimitMb: number;
+  autoResizeEnabled: boolean;
+  windowWidth: number;
+  windowHeight: number;
 }
 
 export interface AppLockStatus {
@@ -151,6 +165,39 @@ export interface LaunchRequest {
   privateServerLink?: string | null;
   delayMs?: number | null;
   autoRejoin?: boolean | null;
+  smartServer?: boolean | null;
+  usePerAccountTargets?: boolean | null;
+}
+
+export interface QueueStartRequest {
+  accountIds: string[];
+  placeId: string;
+  jobId?: string | null;
+  privateServerLink?: string | null;
+  maxConcurrent?: number | null;
+  smartServer?: boolean | null;
+  usePerAccountTargets?: boolean | null;
+  autoRejoin?: boolean | null;
+  delayMs?: number | null;
+}
+
+export interface QueueStatus {
+  running: boolean;
+  maxConcurrent: number;
+  queuedAccountIds: string[];
+  activeAccountIds: string[];
+  launchedCount: number;
+  skippedCount: number;
+}
+
+export interface MemoryTrimResult {
+  trimmedCount: number;
+  freedMb: number;
+}
+
+export interface AutoCloseStatus {
+  active: boolean;
+  remainingSec: number;
 }
 
 export interface BulkImportResult {

@@ -3,6 +3,7 @@ mod discord_rpc;
 mod dpapi;
 mod hotkeys;
 mod multi_roblox;
+mod queue_runner;
 mod roblox_api;
 mod roblox_logs;
 mod security;
@@ -14,9 +15,10 @@ mod window_manager;
 use chrono::Utc;
 use discord_rpc::{DiscordRpcManager, DiscordRpcStatus};
 use multi_roblox::{MultiRobloxEngine, MultiRobloxStatus};
+use queue_runner::{AutoCloseStatus, QueueManager, QueueStartRequest, QueueStatus};
 use roblox_api::{ApiError, PlaceInfo, ReleaseUpdateInfo, ResolvedShareLink, ServerListPage};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -28,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use updater::UpdateCheckResult;
 use uuid::Uuid;
 use watchdog::{WatchdogSummary, WatchdogTracker};
-use window_manager::{MonitorInfo, RobloxInstallStatus, RobloxInstanceInfo};
+use window_manager::{MemoryTrimResult, MonitorInfo, RobloxInstallStatus, RobloxInstanceInfo};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -41,6 +43,7 @@ pub struct AppState {
     pub store: Mutex<AppDataStore>,
     pub multi_engine: MultiRobloxEngine,
     pub watchdog: WatchdogTracker,
+    pub queue: QueueManager,
     pub discord_rpc: DiscordRpcManager,
     pub unlocked: AtomicBool,
     pub update_required: AtomicBool,
@@ -100,6 +103,8 @@ pub struct LaunchRequest {
     pub private_server_link: Option<String>,
     pub delay_ms: Option<u64>,
     pub auto_rejoin: Option<bool>,
+    pub smart_server: Option<bool>,
+    pub use_per_account_targets: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,6 +133,14 @@ struct BackupAccountEntry {
     group: String,
     notes: String,
     cookie_plain: String,
+    #[serde(default)]
+    assigned_place_id: Option<String>,
+    #[serde(default)]
+    assigned_job_id: Option<String>,
+    #[serde(default)]
+    assigned_private_server_link: Option<String>,
+    #[serde(default)]
+    finished: bool,
 }
 
 impl fmt::Debug for BackupAccountEntry {
@@ -535,6 +548,9 @@ fn update_account_meta(
     id: String,
     group: String,
     notes: String,
+    assigned_place_id: Option<String>,
+    assigned_job_id: Option<String>,
+    assigned_private_server_link: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<AccountPublic, String> {
     require_unlocked(&state)?;
@@ -551,8 +567,53 @@ fn update_account_meta(
         group.trim().to_string()
     };
     acc.notes = notes.trim().to_string();
+    acc.assigned_place_id = assigned_place_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    acc.assigned_job_id = assigned_job_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    acc.assigned_private_server_link = assigned_private_server_link
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let res = AccountPublic::from(&*acc);
     storage::save_store(&store)?;
+    Ok(res)
+}
+
+#[tauri::command]
+fn set_account_finished(
+    id: String,
+    finished: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AccountPublic, String> {
+    require_unlocked(&state)?;
+    let res = {
+        let mut store = state.store.lock().unwrap();
+        let acc = store
+            .accounts
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| "Account not found".to_string())?;
+        acc.finished = finished;
+        let out = AccountPublic::from(&*acc);
+        storage::save_store(&store)?;
+        out
+    };
+
+    if finished {
+        state.queue.remove_account(&id);
+        state.watchdog.remove_pending_by_account(&id);
+        if let Some(pid) = state.watchdog.find_pid_by_account_id(&id) {
+            state.watchdog.mark_manually_closed(pid);
+            let _ = window_manager::close_process(pid);
+        }
+        state.queue.wake();
+        let q_status = state.queue.status(&state.watchdog);
+        let _ = app.emit("queue-status", &q_status);
+    }
+
     Ok(res)
 }
 
@@ -560,6 +621,7 @@ fn update_account_meta(
 fn remove_account(id: String, state: State<'_, AppState>) -> Result<(), String> {
     require_unlocked(&state)?;
     require_not_outdated(&state)?;
+    state.queue.remove_account(&id);
     state.watchdog.remove_pending_by_account(&id);
     let mut store = state.store.lock().unwrap();
     store.accounts.retain(|a| a.id != id);
@@ -585,10 +647,10 @@ async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<Accou
     }
 
     let mut first_valid_cookie: Option<Zeroizing<String>> = None;
-    let mut updates: Vec<(String, RefreshOutcome)> = Vec::new();
+    let mut updates: Vec<(String, RefreshOutcome, Option<bool>)> = Vec::new();
 
-    for (id, _uid, enc) in &snapshot {
-        match dpapi::decrypt_string(enc) {
+    for (id, uid, enc) in &snapshot {
+        let outcome = match dpapi::decrypt_string(enc) {
             Ok(cookie_raw) => {
                 let cookie = Zeroizing::new(cookie_raw);
                 match roblox_api::validate_cookie(&cookie).await {
@@ -596,19 +658,19 @@ async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<Accou
                         if first_valid_cookie.is_none() {
                             first_valid_cookie = Some(cookie);
                         }
-                        updates.push((id.clone(), RefreshOutcome::Valid(user)));
+                        RefreshOutcome::Valid(user)
                     }
-                    Err(err) if err.is_auth_failure() => {
-                        updates.push((id.clone(), RefreshOutcome::Invalid));
-                    }
+                    Err(err) if err.is_auth_failure() => RefreshOutcome::Invalid,
                     Err(_) => {
                         // Transient network / 429 / 5xx error: do not falsely mark cookie invalid
-                        updates.push((id.clone(), RefreshOutcome::TransientUnchanged));
+                        RefreshOutcome::TransientUnchanged
                     }
                 }
             }
-            Err(_) => updates.push((id.clone(), RefreshOutcome::Invalid)),
-        }
+            Err(_) => RefreshOutcome::Invalid,
+        };
+        let ban_status = roblox_api::check_user_is_banned(*uid).await;
+        updates.push((id.clone(), outcome, ban_status));
     }
 
     let user_ids: Vec<u64> = snapshot.iter().map(|(_, uid, _)| *uid).collect();
@@ -621,7 +683,7 @@ async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<Accou
     drop(first_valid_cookie);
 
     let mut store = state.store.lock().unwrap();
-    for (id, outcome) in updates {
+    for (id, outcome, ban_status) in updates {
         if let Some(acc) = store.accounts.iter_mut().find(|a| a.id == id) {
             match outcome {
                 RefreshOutcome::Valid(u) => {
@@ -636,6 +698,9 @@ async fn refresh_accounts_status(state: State<'_, AppState>) -> Result<Vec<Accou
                     acc.is_valid = false;
                 }
                 RefreshOutcome::TransientUnchanged => {}
+            }
+            if let Some(banned) = ban_status {
+                acc.is_banned = banned;
             }
             if let Some(p) = presences.iter().find(|p| p.user_id == acc.user_id) {
                 acc.presence_type = Some(p.user_presence_type);
@@ -678,6 +743,10 @@ async fn export_encrypted_backup(
                 group: acc.group.clone(),
                 notes: acc.notes.clone(),
                 cookie_plain: plain,
+                assigned_place_id: acc.assigned_place_id.clone(),
+                assigned_job_id: acc.assigned_job_id.clone(),
+                assigned_private_server_link: acc.assigned_private_server_link.clone(),
+                finished: acc.finished,
             });
         }
 
@@ -733,6 +802,16 @@ async fn import_encrypted_backup(
             existing.notes = entry.notes;
             existing.cookie_encrypted = enc;
             existing.is_valid = true;
+            if entry.assigned_place_id.is_some() {
+                existing.assigned_place_id = entry.assigned_place_id;
+            }
+            if entry.assigned_job_id.is_some() {
+                existing.assigned_job_id = entry.assigned_job_id;
+            }
+            if entry.assigned_private_server_link.is_some() {
+                existing.assigned_private_server_link = entry.assigned_private_server_link;
+            }
+            existing.finished = entry.finished;
         } else {
             store.accounts.push(StoredAccount {
                 id: Uuid::new_v4().to_string(),
@@ -748,6 +827,11 @@ async fn import_encrypted_backup(
                 last_location: None,
                 created_at: Utc::now(),
                 last_used: None,
+                assigned_place_id: entry.assigned_place_id,
+                assigned_job_id: entry.assigned_job_id,
+                assigned_private_server_link: entry.assigned_private_server_link,
+                finished: entry.finished,
+                is_banned: false,
             });
         }
         accounts_imported += 1;
@@ -911,20 +995,35 @@ async fn launch_accounts(
 
     let delay_ms = req.delay_ms.unwrap_or(default_delay);
     let enable_rejoin = req.auto_rejoin.unwrap_or(default_rejoin);
+    let use_smart_server = req.smart_server.unwrap_or(false);
+    let use_per_account = req.use_per_account_targets.unwrap_or(false);
 
-    // Gather selected account credentials
-    let selected: Vec<(String, u64, String, String)> = {
+    struct SelectedLaunchAcc {
+        id: String,
+        user_id: u64,
+        username: String,
+        enc_cookie: String,
+        assigned_place_id: Option<String>,
+        assigned_job_id: Option<String>,
+        assigned_private_server_link: Option<String>,
+    }
+
+    // Gather selected account credentials & optional per-account map targets
+    let selected: Vec<SelectedLaunchAcc> = {
         let store = state.store.lock().unwrap();
         req.account_ids
             .iter()
             .filter_map(|id| {
                 store.accounts.iter().find(|a| &a.id == id).map(|a| {
-                    (
-                        a.id.clone(),
-                        a.user_id,
-                        a.username.clone(),
-                        a.cookie_encrypted.clone(),
-                    )
+                    SelectedLaunchAcc {
+                        id: a.id.clone(),
+                        user_id: a.user_id,
+                        username: a.username.clone(),
+                        enc_cookie: a.cookie_encrypted.clone(),
+                        assigned_place_id: a.assigned_place_id.clone(),
+                        assigned_job_id: a.assigned_job_id.clone(),
+                        assigned_private_server_link: a.assigned_private_server_link.clone(),
+                    }
                 })
             })
             .collect()
@@ -934,89 +1033,122 @@ async fn launch_accounts(
         return Err("None of the selected accounts were found.".to_string());
     }
 
-    // Resolve modern roblox.com/share?code=... links automatically if present
-    let mut place_input = req.place_id.clone();
-    let mut priv_input = req.private_server_link.clone();
+    // Resolve global target (required when !use_per_account; optional fallback when use_per_account)
+    let has_global_input = !req.place_id.trim().is_empty()
+        || req
+            .private_server_link
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
 
-    let share_candidate = priv_input
-        .as_deref()
-        .filter(|s| roblox_api::extract_share_code(s).is_some())
-        .or_else(|| {
-            if roblox_api::extract_share_code(&place_input).is_some() {
-                Some(place_input.as_str())
-            } else {
-                None
+    let mut global_target: Option<roblox_api::ParsedLaunchTarget> = if !use_per_account
+        || has_global_input
+    {
+        let mut place_input = req.place_id.clone();
+        let mut priv_input = req.private_server_link.clone();
+
+        let share_candidate = priv_input
+            .as_deref()
+            .filter(|s| roblox_api::extract_share_code(s).is_some())
+            .or_else(|| {
+                if roblox_api::extract_share_code(&place_input).is_some() {
+                    Some(place_input.as_str())
+                } else {
+                    None
+                }
+            })
+            .map(|s| s.to_string());
+
+        if let Some(share_url) = share_candidate {
+            let first_cookie = Zeroizing::new(dpapi::decrypt_string(&selected[0].enc_cookie)?);
+            let resolved = roblox_api::resolve_share_link(&share_url, &first_cookie).await?;
+            drop(first_cookie);
+            place_input = resolved.place_id.clone();
+            priv_input = resolved.link_code.or(resolved.access_code);
+        }
+
+        let parsed = roblox_api::parse_launch_target(
+            &place_input,
+            req.job_id.as_deref(),
+            priv_input.as_deref(),
+        )?;
+        Some(parsed)
+    } else {
+        None
+    };
+
+    let mut smart_server_cache: HashMap<String, String> = HashMap::new();
+    if use_smart_server {
+        if let Some(ref mut gt) = global_target {
+            if gt.link_code.is_none() && gt.job_id.is_none() {
+                if let Ok(best) = roblox_api::pick_smart_server(&gt.place_id).await {
+                    smart_server_cache.insert(gt.place_id.clone(), best.id.clone());
+                    gt.job_id = Some(best.id);
+                }
             }
-        })
-        .map(|s| s.to_string());
-
-    if let Some(share_url) = share_candidate {
-        let first_cookie = Zeroizing::new(dpapi::decrypt_string(&selected[0].3)?);
-        let resolved = roblox_api::resolve_share_link(&share_url, &first_cookie).await?;
-        drop(first_cookie);
-        place_input = resolved.place_id.clone();
-        priv_input = resolved.link_code.or(resolved.access_code);
+        }
     }
 
-    let target = roblox_api::parse_launch_target(
-        &place_input,
-        req.job_id.as_deref(),
-        priv_input.as_deref(),
-    )?;
+    if let Some(ref gt) = global_target {
+        let (recent_snapshot, needs_enrichment) = {
+            let mut store = state.store.lock().unwrap();
+            store.record_recent_place(
+                &gt.place_id,
+                None,
+                None,
+                req.job_id.clone(),
+                req.private_server_link.clone(),
+                true,
+            );
+            let _ = storage::save_store(&store);
+            let generic_name = format!("Place {}", gt.place_id);
+            let needs = store
+                .recent_places
+                .iter()
+                .find(|r| r.place_id == gt.place_id)
+                .map(|r| r.name == generic_name || r.icon_url.is_none())
+                .unwrap_or(false);
+            (store.recent_places.clone(), needs)
+        };
+        let _ = app.emit("recent-places-updated", &recent_snapshot);
 
-    let (recent_snapshot, needs_enrichment) = {
-        let mut store = state.store.lock().unwrap();
-        store.record_recent_place(
-            &target.place_id,
-            None,
-            None,
-            req.job_id.clone(),
-            req.private_server_link.clone(),
-            true,
-        );
-        let _ = storage::save_store(&store);
-        let generic_name = format!("Place {}", target.place_id);
-        let needs = store
-            .recent_places
-            .iter()
-            .find(|r| r.place_id == target.place_id)
-            .map(|r| r.name == generic_name || r.icon_url.is_none())
-            .unwrap_or(false);
-        (store.recent_places.clone(), needs)
-    };
-    let _ = app.emit("recent-places-updated", &recent_snapshot);
-
-    if needs_enrichment {
-        let app_bg = app.clone();
-        let place_id_bg = target.place_id.clone();
-        tokio::spawn(async move {
-            if let Ok(info) = roblox_api::get_place_info(&place_id_bg).await {
-                let app_state = app_bg.state::<AppState>();
-                app_state
-                    .discord_rpc
-                    .set_current_game(Some(info.name.clone()), info.icon_url.clone());
-                let updated_list = {
-                    let mut store = app_state.store.lock().unwrap();
-                    store.record_recent_place(
-                        &info.place_id,
-                        Some(info.name),
-                        info.icon_url,
-                        None,
-                        None,
-                        false,
-                    );
-                    let _ = storage::save_store(&store);
-                    store.recent_places.clone()
-                };
-                let _ = app_bg.emit("recent-places-updated", &updated_list);
-            }
-        });
+        if needs_enrichment {
+            let app_bg = app.clone();
+            let place_id_bg = gt.place_id.clone();
+            tokio::spawn(async move {
+                if let Ok(info) = roblox_api::get_place_info(&place_id_bg).await {
+                    let app_state = app_bg.state::<AppState>();
+                    app_state
+                        .discord_rpc
+                        .set_current_game(Some(info.name.clone()), info.icon_url.clone());
+                    let updated_list = {
+                        let mut store = app_state.store.lock().unwrap();
+                        store.record_recent_place(
+                            &info.place_id,
+                            Some(info.name),
+                            info.icon_url,
+                            None,
+                            None,
+                            false,
+                        );
+                        let _ = storage::save_store(&store);
+                        store.recent_places.clone()
+                    };
+                    let _ = app_bg.emit("recent-places-updated", &updated_list);
+                }
+            });
+        }
     }
 
     let total = selected.len();
     let mut results = Vec::new();
 
-    for (idx, (acc_id, user_id, username, enc_cookie)) in selected.into_iter().enumerate() {
+    for (idx, acc) in selected.into_iter().enumerate() {
+        let acc_id = acc.id;
+        let user_id = acc.user_id;
+        let username = acc.username;
+        let enc_cookie = acc.enc_cookie;
+
         if state.launch_cancel.load(Ordering::SeqCst) {
             let cancel_evt = LaunchProgressEvent {
                 account_id: acc_id,
@@ -1048,20 +1180,80 @@ async fn launch_accounts(
         let pids_before: HashSet<u32> = window_manager::list_roblox_pids().into_iter().collect();
         let known_logs_before = roblox_logs::snapshot_player_logs();
 
-        let step_result: Result<(), ApiError> = async {
+        let has_assigned_place = acc
+            .assigned_place_id
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let has_assigned_priv = acc
+            .assigned_private_server_link
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+
+        let step_result: Result<roblox_api::ParsedLaunchTarget, ApiError> = async {
             let cookie =
                 Zeroizing::new(dpapi::decrypt_string(&enc_cookie).map_err(ApiError::Transient)?);
+
+            let mut acc_target = if use_per_account && (has_assigned_place || has_assigned_priv) {
+                let mut p_in = acc.assigned_place_id.clone().unwrap_or_default();
+                let mut priv_in = acc.assigned_private_server_link.clone();
+
+                let acc_share = priv_in
+                    .as_deref()
+                    .filter(|s| roblox_api::extract_share_code(s).is_some())
+                    .or_else(|| {
+                        if roblox_api::extract_share_code(&p_in).is_some() {
+                            Some(p_in.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .map(|s| s.to_string());
+
+                if let Some(share_url) = acc_share {
+                    let resolved = roblox_api::resolve_share_link(&share_url, &cookie)
+                        .await
+                        .map_err(ApiError::Transient)?;
+                    p_in = resolved.place_id;
+                    priv_in = resolved.link_code.or(resolved.access_code);
+                }
+
+                roblox_api::parse_launch_target(
+                    &p_in,
+                    acc.assigned_job_id.as_deref(),
+                    priv_in.as_deref(),
+                )
+                .map_err(ApiError::Transient)?
+            } else {
+                global_target.clone().ok_or_else(|| {
+                    ApiError::Transient(format!(
+                        "No target Place ID configured for @{} (assign a map or enter a global Place ID).",
+                        username
+                    ))
+                })?
+            };
+
+            if use_smart_server && acc_target.link_code.is_none() && acc_target.job_id.is_none() {
+                if let Some(cached_job) = smart_server_cache.get(&acc_target.place_id) {
+                    acc_target.job_id = Some(cached_job.clone());
+                } else if let Ok(best) = roblox_api::pick_smart_server(&acc_target.place_id).await {
+                    smart_server_cache.insert(acc_target.place_id.clone(), best.id.clone());
+                    acc_target.job_id = Some(best.id);
+                }
+            }
+
             let ticket = roblox_api::get_auth_ticket(&cookie).await?;
             drop(cookie);
-            let uri = roblox_api::build_roblox_launch_uri(&ticket, &target)
+            let uri = roblox_api::build_roblox_launch_uri(&ticket, &acc_target)
                 .map_err(ApiError::Transient)?;
             window_manager::open_roblox_uri(&uri).map_err(ApiError::Transient)?;
-            Ok(())
+            Ok(acc_target)
         }
         .await;
 
         let done_evt = match step_result {
-            Ok(()) => {
+            Ok(launched_target) => {
                 {
                     let mut store = state.store.lock().unwrap();
                     if let Some(a) = store.accounts.iter_mut().find(|a| a.id == acc_id) {
@@ -1081,7 +1273,7 @@ async fn launch_accounts(
                     acc_id.clone(),
                     user_id,
                     username.clone(),
-                    target.clone(),
+                    launched_target.clone(),
                     enable_rejoin,
                     auto_tag,
                     0,
@@ -1095,7 +1287,10 @@ async fn launch_accounts(
                     index: idx + 1,
                     total,
                     status: "launched".to_string(),
-                    message: format!("Launched @{} into Place {}", username, target.place_id),
+                    message: format!(
+                        "Launched @{} into Place {}",
+                        username, launched_target.place_id
+                    ),
                 }
             }
             Err(err) => {
@@ -1323,9 +1518,12 @@ fn close_roblox_instance(pid: u32, state: State<'_, AppState>) -> Result<(), Str
 }
 
 #[tauri::command]
-fn close_all_roblox_instances(state: State<'_, AppState>) -> Result<usize, String> {
+fn close_all_roblox_instances(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
     require_unlocked(&state)?;
+    state.queue.stop();
     state.watchdog.clear_all();
+    let q_status = state.queue.status(&state.watchdog);
+    let _ = app.emit("queue-status", &q_status);
     window_manager::close_all_roblox()
 }
 
@@ -1333,6 +1531,94 @@ fn close_all_roblox_instances(state: State<'_, AppState>) -> Result<usize, Strin
 fn minimize_all_roblox_instances(state: State<'_, AppState>) -> Result<usize, String> {
     require_unlocked(&state)?;
     window_manager::minimize_all_roblox()
+}
+
+#[tauri::command]
+fn trim_roblox_memory(state: State<'_, AppState>) -> Result<MemoryTrimResult, String> {
+    require_unlocked(&state)?;
+    window_manager::trim_roblox_memory()
+}
+
+#[tauri::command]
+fn resize_roblox_windows(
+    width: i32,
+    height: i32,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    require_unlocked(&state)?;
+    window_manager::resize_roblox_windows(width, height)
+}
+
+// ─── Queue Runner & Auto-Close Timer Commands ────────────────────────────────
+
+#[tauri::command]
+fn start_queue(
+    req: QueueStartRequest,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<QueueStatus, String> {
+    require_unlocked(&state)?;
+    require_not_outdated(&state)?;
+
+    let (default_max, default_rejoin, default_delay) = {
+        let mut store = state.store.lock().unwrap();
+        if !req.place_id.trim().is_empty() {
+            store.settings.last_place_id = req.place_id.clone();
+        }
+        if let Some(ref job) = req.job_id {
+            store.settings.last_job_id = job.clone();
+        }
+        if let Some(ref priv_link) = req.private_server_link {
+            store.settings.last_private_server_link = priv_link.clone();
+        }
+        if let Some(mc) = req.max_concurrent {
+            store.settings.max_concurrent_accounts = mc.clamp(1, 30);
+        }
+        let _ = storage::save_store(&store);
+        (
+            store.settings.max_concurrent_accounts,
+            store.settings.auto_rejoin_enabled,
+            store.settings.launch_delay_ms,
+        )
+    };
+
+    state
+        .queue
+        .start(req, default_max, default_rejoin, default_delay)?;
+
+    let status = state.queue.status(&state.watchdog);
+    let _ = app.emit("queue-status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn stop_queue(app: AppHandle, state: State<'_, AppState>) -> Result<QueueStatus, String> {
+    require_unlocked(&state)?;
+    state.queue.stop();
+    let status = state.queue.status(&state.watchdog);
+    let _ = app.emit("queue-status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn get_queue_status(state: State<'_, AppState>) -> Result<QueueStatus, String> {
+    require_unlocked(&state)?;
+    Ok(state.queue.status(&state.watchdog))
+}
+
+#[tauri::command]
+fn set_auto_close_timer(
+    minutes: u64,
+    state: State<'_, AppState>,
+) -> Result<AutoCloseStatus, String> {
+    require_unlocked(&state)?;
+    Ok(state.queue.set_auto_close_timer(minutes))
+}
+
+#[tauri::command]
+fn get_auto_close_status(state: State<'_, AppState>) -> Result<AutoCloseStatus, String> {
+    require_unlocked(&state)?;
+    Ok(state.queue.get_auto_close_status())
 }
 
 #[tauri::command]
@@ -1411,6 +1697,7 @@ pub fn run() {
         store: Mutex::new(loaded_store),
         multi_engine,
         watchdog: WatchdogTracker::new(),
+        queue: QueueManager::new(),
         discord_rpc,
         unlocked: AtomicBool::new(starts_unlocked),
         update_required: AtomicBool::new(false),
@@ -1423,8 +1710,9 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            // Start Auto-Rejoin Watchdog & Global Hotkeys
+            // Start Auto-Rejoin Watchdog, Queue Runner & Global Hotkeys
             watchdog::start_watchdog_loop(handle.clone());
+            queue_runner::start_queue_loop(handle.clone());
             hotkeys::start_global_hotkeys(handle.clone());
 
             // Setup Windows System Tray
@@ -1521,7 +1809,10 @@ pub fn run() {
                     }
                     "close_all" => {
                         let state = app.state::<AppState>();
+                        state.queue.stop();
                         state.watchdog.clear_all();
+                        let q_status = state.queue.status(&state.watchdog);
+                        let _ = app.emit("queue-status", &q_status);
                         let _ = window_manager::close_all_roblox();
                     }
                     "quit" => {
@@ -1589,6 +1880,7 @@ pub fn run() {
             bulk_import_cookies,
             open_browser_login,
             update_account_meta,
+            set_account_finished,
             remove_account,
             refresh_accounts_status,
             export_encrypted_backup,
@@ -1620,6 +1912,13 @@ pub fn run() {
             close_all_roblox_instances,
             minimize_all_roblox_instances,
             arrange_roblox_windows,
+            trim_roblox_memory,
+            resize_roblox_windows,
+            start_queue,
+            stop_queue,
+            get_queue_status,
+            set_auto_close_timer,
+            get_auto_close_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running XernityMultiple");

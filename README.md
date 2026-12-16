@@ -4,8 +4,16 @@ A lightweight, native Windows **Roblox Multi-Instance & Account Manager** built 
 
 > Clean & safe by design: XernityMultiple does **not** modify FastFlags (`ClientAppSettings.json`) or inject into Roblox client memory.
 
-## Features (v1.6.0)
+## Features (v1.7.0)
 
+- **Queue Runner, Per-Account Map Targets & Smart Server**
+  - **Queue Runner (Max Concurrent + Auto-Backfill)**: Launch large batches of accounts while keeping at most `Max` (`1–30`) Roblox windows open at once. Live `Queued` / `Running` badges and Sidebar telemetry track active slots; marking an account **Finished** stops its client and automatically backfills the next queued account while skipping Finished & Banned accounts.
+  - **Per-Account Map Targets**: Assign an optional Place ID, Server Job ID, or Private Server link directly to individual accounts (with 1-click **Copy from Launcher** & **Clear**), then toggle **Per-Account** on the Launch Bar so each account launches into its own map.
+  - **Smart Server Selection**: Enable **Smart Server** on the Launch Bar to automatically pick a low-ping, low-player public server without manually browsing server lists.
+- **AFK Performance, Safe RAM Management & Quick Mode Presets**
+  - **Safe RAM Cleanup (`EmptyWorkingSet`)**: 1-click **Clean RAM** in Instances or scheduled periodic working-set trimming without touching Roblox client memory, plus optional **RAM Limit Auto-Restart** to recover leaking overnight clients.
+  - **Auto-Minimize, Quick Resize & Auto-Close Timer**: Automatically minimize or resize (`640×360`, `800×450`, `1024×576`, or custom) Roblox windows to minimize GPU usage, and arm an **Auto-Close Timer** (`1h / 2h / 4h / 8h`) with live `hh:mm:ss` countdown in Instances and Sidebar.
+  - **1-Click Quick Mode Presets**: Instantly configure Settings for **AFK Overnight** or **Active Multi-Window** farming.
 - **Full AFK, Disconnect & Network-Recovery Auto-Rejoin Engine**
   - **Read-Only Roblox Log Tailing**: Safely tails `%LOCALAPPDATA%\Roblox\logs\*_Player_*.log` (read-only, zero FastFlags or memory injection) to detect **AFK 20-min kicks (Error 278)**, **server kicks (Error 267)**, **network drops (Error 277)**, **failed connections (Error 279)**, and generic disconnects (`266/278/529`), while automatically pausing on **Error 273** (same account launched elsewhere) so it never fights your other device.
   - **Win32 Hung-Window & Presence Backup**: Detects frozen ("Not Responding") Roblox windows via Win32 `IsHungAppWindow` (18s sustained) and runs batched Roblox Presence API verification (~30s) to recover stuck clients automatically.

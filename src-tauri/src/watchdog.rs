@@ -41,6 +41,9 @@ pub struct TrackedSession {
     pub waiting_for_network: bool,
     pub last_reason: Option<String>,
     pub job_rejoin_attempts: u32,
+    pub auto_minimized: bool,
+    pub auto_resized: bool,
+    pub ram_over_ticks: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -78,7 +81,7 @@ pub struct WatchdogEvent {
 #[derive(Default)]
 struct ClaimQueue {
     next_seq: u64,
-    pending: VecDeque<u64>,
+    pending: VecDeque<(u64, String)>,
 }
 
 pub struct WatchdogTracker {
@@ -102,17 +105,17 @@ impl WatchdogTracker {
         }
     }
 
-    pub fn enqueue_claim(&self) -> u64 {
+    pub fn enqueue_claim(&self, account_id: &str) -> u64 {
         let mut q = self.claim_queue.lock().unwrap();
         q.next_seq = q.next_seq.wrapping_add(1).max(1);
         let seq = q.next_seq;
-        q.pending.push_back(seq);
+        q.pending.push_back((seq, account_id.to_string()));
         seq
     }
 
     pub fn cancel_pending_claim(&self, seq: u64) {
         let mut q = self.claim_queue.lock().unwrap();
-        q.pending.retain(|&s| s != seq);
+        q.pending.retain(|(s, _)| *s != seq);
     }
 
     /// Atomically checks if `seq` is at the front of the launch queue and claims the first
@@ -133,7 +136,7 @@ impl WatchdogTracker {
         job_rejoin_attempts: u32,
     ) -> Option<u32> {
         let mut q = self.claim_queue.lock().unwrap();
-        if q.pending.front().copied() != Some(seq) {
+        if q.pending.front().map(|(s, _)| *s) != Some(seq) {
             return None;
         }
 
@@ -172,6 +175,9 @@ impl WatchdogTracker {
                 waiting_for_network: false,
                 last_reason,
                 job_rejoin_attempts,
+                auto_minimized: false,
+                auto_resized: false,
+                ram_over_ticks: 0,
             },
         );
         drop(map);
@@ -348,6 +354,70 @@ impl WatchdogTracker {
         }
     }
 
+    pub fn mark_auto_minimized(&self, pid: u32) {
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&pid) {
+            s.auto_minimized = true;
+        }
+    }
+
+    pub fn mark_auto_resized(&self, pid: u32) {
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&pid) {
+            s.auto_resized = true;
+        }
+    }
+
+    pub fn record_ram_over_tick(&self, pid: u32, over_limit: bool) -> u8 {
+        if let Some(s) = self.sessions.lock().unwrap().get_mut(&pid) {
+            if over_limit {
+                s.ram_over_ticks = s.ram_over_ticks.saturating_add(1);
+            } else {
+                s.ram_over_ticks = 0;
+            }
+            return s.ram_over_ticks;
+        }
+        0
+    }
+
+    pub fn find_pid_by_account_id(&self, account_id: &str) -> Option<u32> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, s)| s.account_id == account_id)
+            .map(|(pid, _)| *pid)
+    }
+
+    /// Returns unique active account IDs across live tracked PIDs, pending rejoins, and in-flight claims.
+    pub fn active_account_ids(&self, alive_pids: &HashSet<u32>) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut ids = Vec::new();
+        {
+            let map = self.sessions.lock().unwrap();
+            for (pid, s) in map.iter() {
+                if alive_pids.contains(pid) && seen.insert(s.account_id.clone()) {
+                    ids.push(s.account_id.clone());
+                }
+            }
+        }
+        {
+            let pending = self.pending_rejoins.lock().unwrap();
+            for p in pending.iter() {
+                if seen.insert(p.account_id.clone()) {
+                    ids.push(p.account_id.clone());
+                }
+            }
+        }
+        {
+            let q = self.claim_queue.lock().unwrap();
+            for (_, acc_id) in q.pending.iter() {
+                if seen.insert(acc_id.clone()) {
+                    ids.push(acc_id.clone());
+                }
+            }
+        }
+        ids
+    }
+
     pub fn snapshot(&self) -> Vec<TrackedSession> {
         self.sessions.lock().unwrap().values().cloned().collect()
     }
@@ -400,7 +470,7 @@ pub fn spawn_pid_attacher(
 ) {
     let claim_seq = {
         let state = app.state::<AppState>();
-        state.watchdog.enqueue_claim()
+        state.watchdog.enqueue_claim(&account_id)
     };
 
     tokio::spawn(async move {
@@ -453,22 +523,31 @@ pub fn spawn_pid_attacher(
             let _ = state.watchdog.try_bind_log(pid);
         }
 
-        let (auto_arrange_after_rejoin, preferred_monitor_index) = {
+        let (
+            auto_arrange_after_rejoin,
+            preferred_monitor_index,
+            auto_resize_enabled,
+            window_width,
+            window_height,
+        ) = {
             let state = app.state::<AppState>();
             let st = state.store.lock().unwrap();
             (
                 st.settings.auto_arrange_after_rejoin,
                 st.settings.preferred_monitor_index,
+                st.settings.auto_resize_enabled,
+                st.settings.window_width,
+                st.settings.window_height,
             )
         };
 
         let should_arrange = relaunch_count > 0 && auto_arrange_after_rejoin;
-        if !auto_tag && !should_arrange {
+        if !auto_tag && !should_arrange && !auto_resize_enabled {
             return;
         }
 
         // Wait up to 25 more seconds for the process to create its visible HWND,
-        // then rename title and optionally auto-arrange rejoined windows.
+        // then rename title, optionally auto-resize, and optionally auto-arrange rejoined windows.
         for _ in 0..25 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             {
@@ -494,6 +573,12 @@ pub fn spawn_pid_attacher(
                         );
                     }
                 }
+                if auto_resize_enabled
+                    && window_manager::resize_window(inst.hwnd, window_width, window_height).is_ok()
+                {
+                    let state = app.state::<AppState>();
+                    state.watchdog.mark_auto_resized(pid);
+                }
                 if should_arrange {
                     let _ = window_manager::arrange_windows("auto", 0, preferred_monitor_index);
                 }
@@ -511,15 +596,46 @@ pub fn spawn_pid_attacher(
 pub fn start_watchdog_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick_count: u64 = 0;
+        let mut last_ram_trim = Instant::now();
 
         loop {
             tokio::time::sleep(Duration::from_secs(6)).await;
             tick_count = tick_count.wrapping_add(1);
 
+            // 0. Auto-Close Timer expiry check
+            let auto_close_expired = {
+                let state = app.state::<AppState>();
+                state.queue.check_auto_close_expired()
+            };
+            if auto_close_expired {
+                let state = app.state::<AppState>();
+                state.queue.stop();
+                state.watchdog.clear_all();
+                let closed = window_manager::close_all_roblox().unwrap_or(0);
+                let q_status = state.queue.status(&state.watchdog);
+                let _ = app.emit("queue-status", &q_status);
+                let _ = app.emit(
+                    "watchdog-event",
+                    WatchdogEvent {
+                        account_id: String::new(),
+                        username: String::new(),
+                        place_id: String::new(),
+                        status: "rejoining".to_string(),
+                        message: format!(
+                            "Auto-Close timer expired — closed {} Roblox client(s)",
+                            closed
+                        ),
+                    },
+                );
+                continue;
+            }
+
             let instances = window_manager::list_roblox_instances();
             let alive_pids: HashSet<u32> = instances.iter().map(|i| i.pid).collect();
             let hwnd_by_pid: HashMap<u32, usize> =
                 instances.iter().map(|i| (i.pid, i.hwnd)).collect();
+            let mem_by_pid: HashMap<u32, f64> =
+                instances.iter().map(|i| (i.pid, i.memory_mb)).collect();
 
             let tracked = {
                 let state = app.state::<AppState>();
@@ -533,6 +649,14 @@ pub fn start_watchdog_loop(app: AppHandle) {
                 auto_rejoin_on_disconnect,
                 rejoin_fallback_public,
                 launch_delay_ms,
+                auto_minimize_enabled,
+                auto_minimize_delay_secs,
+                ram_cleanup_enabled,
+                ram_cleanup_interval_mins,
+                ram_limit_mb,
+                auto_resize_enabled,
+                window_width,
+                window_height,
             ) = {
                 let state = app.state::<AppState>();
                 let st = state.store.lock().unwrap();
@@ -543,8 +667,27 @@ pub fn start_watchdog_loop(app: AppHandle) {
                     st.settings.auto_rejoin_on_disconnect,
                     st.settings.rejoin_fallback_public,
                     st.settings.launch_delay_ms,
+                    st.settings.auto_minimize_enabled,
+                    st.settings.auto_minimize_delay_secs,
+                    st.settings.ram_cleanup_enabled,
+                    st.settings.ram_cleanup_interval_mins,
+                    st.settings.ram_limit_mb,
+                    st.settings.auto_resize_enabled,
+                    st.settings.window_width,
+                    st.settings.window_height,
                 )
             };
+
+            // Periodic Safe RAM Cleanup (EmptyWorkingSet)
+            if ram_cleanup_enabled
+                && ram_cleanup_interval_mins > 0
+                && !alive_pids.is_empty()
+                && last_ram_trim.elapsed()
+                    >= Duration::from_secs(ram_cleanup_interval_mins.saturating_mul(60))
+            {
+                let _ = window_manager::trim_roblox_memory();
+                last_ram_trim = Instant::now();
+            }
 
             // 1. Active PID checks + Exited PID detection
             for sess in &tracked {
@@ -557,6 +700,72 @@ pub fn start_watchdog_loop(app: AppHandle) {
                         if window_manager::set_window_title(hwnd, &desired).is_ok() {
                             let state = app.state::<AppState>();
                             state.watchdog.mark_tagged(sess.pid);
+                        }
+                    }
+
+                    // Fallback Auto-Resize if HWND appeared after initial attacher window
+                    if auto_resize_enabled && !sess.auto_resized && hwnd != 0 {
+                        if window_manager::resize_window(hwnd, window_width, window_height).is_ok()
+                        {
+                            let state = app.state::<AppState>();
+                            state.watchdog.mark_auto_resized(sess.pid);
+                        }
+                    }
+
+                    // Auto-Minimize with configurable delay
+                    if auto_minimize_enabled
+                        && !sess.auto_minimized
+                        && sess.last_launch.elapsed()
+                            >= Duration::from_secs(auto_minimize_delay_secs)
+                        && hwnd != 0
+                    {
+                        if window_manager::minimize_window(hwnd).is_ok() {
+                            let state = app.state::<AppState>();
+                            state.watchdog.mark_auto_minimized(sess.pid);
+                        }
+                    }
+
+                    // RAM Limit Auto-Restart (trim on 1st tick, restart & rejoin on 2nd consecutive tick)
+                    if ram_limit_mb > 0
+                        && sess.auto_rejoin
+                        && sess.last_launch.elapsed() >= Duration::from_secs(60)
+                    {
+                        let mem_mb = mem_by_pid.get(&sess.pid).copied().unwrap_or(0.0);
+                        if mem_mb >= ram_limit_mb as f64 {
+                            if sess.ram_over_ticks == 0 {
+                                let _ = window_manager::trim_roblox_memory();
+                                let state = app.state::<AppState>();
+                                state.watchdog.record_ram_over_tick(sess.pid, true);
+                            } else {
+                                let reason = format!(
+                                    "RAM limit exceeded ({:.0} MB >= {} MB)",
+                                    mem_mb, ram_limit_mb
+                                );
+                                let _ = window_manager::close_process(sess.pid);
+                                {
+                                    let state = app.state::<AppState>();
+                                    state
+                                        .watchdog
+                                        .queue_rejoin_from_session(sess.pid, reason.clone());
+                                }
+                                let _ = app.emit(
+                                    "watchdog-event",
+                                    WatchdogEvent {
+                                        account_id: sess.account_id.clone(),
+                                        username: sess.username.clone(),
+                                        place_id: sess.target.place_id.clone(),
+                                        status: "rejoining".to_string(),
+                                        message: format!(
+                                            "Auto-Rejoin: @{} — {} — queuing rejoin...",
+                                            sess.username, reason
+                                        ),
+                                    },
+                                );
+                                continue;
+                            }
+                        } else if sess.ram_over_ticks > 0 {
+                            let state = app.state::<AppState>();
+                            state.watchdog.record_ram_over_tick(sess.pid, false);
                         }
                     }
 
@@ -860,7 +1069,7 @@ pub fn start_watchdog_loop(app: AppHandle) {
                             store
                                 .accounts
                                 .iter()
-                                .find(|a| a.id == item.account_id)
+                                .find(|a| a.id == item.account_id && !a.finished && !a.is_banned)
                                 .map(|a| a.cookie_encrypted.clone())
                         };
 

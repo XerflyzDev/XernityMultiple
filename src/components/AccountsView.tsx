@@ -25,6 +25,11 @@ import {
   Star,
   ChevronDown,
   Gamepad2,
+  Zap,
+  MapPin,
+  ListOrdered,
+  StopCircle,
+  Copy,
 } from "lucide-react";
 import type {
   AccountPublic,
@@ -33,6 +38,7 @@ import type {
   GamePreset,
   LaunchProgressEvent,
   PlaceInfo,
+  QueueStatus,
   RecentPlace,
   RobloxInstallStatus,
   RobloxInstanceInfo,
@@ -52,7 +58,15 @@ interface AccountsViewProps {
   onAddCookie: (cookie: string, group: string, notes: string) => Promise<void>;
   onBulkImport: (rawText: string, group: string) => Promise<BulkImportResult>;
   bulkProgress: BulkImportProgress | null;
-  onUpdateMeta: (id: string, group: string, notes: string) => Promise<void>;
+  onUpdateMeta: (
+    id: string,
+    group: string,
+    notes: string,
+    assignedPlaceId?: string | null,
+    assignedJobId?: string | null,
+    assignedPrivateServerLink?: string | null
+  ) => Promise<void>;
+  onSetAccountFinished: (id: string, finished: boolean) => Promise<void>;
   onRemoveAccount: (id: string) => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   refreshing: boolean;
@@ -69,6 +83,16 @@ interface AccountsViewProps {
   onLaunchDelayChange: (v: number) => void;
   autoRejoinLaunch: boolean;
   onAutoRejoinLaunchChange: (v: boolean) => void;
+  smartServer: boolean;
+  onSmartServerChange: (v: boolean) => void;
+  usePerAccountTargets: boolean;
+  onUsePerAccountTargetsChange: (v: boolean) => void;
+  maxConcurrent: number;
+  onMaxConcurrentChange: (v: number) => void;
+  queueStatus: QueueStatus | null;
+  queueBusy: boolean;
+  onStartQueue: () => Promise<void>;
+  onStopQueue: () => Promise<void>;
   placeInfo: PlaceInfo | null;
   loadingPlaceInfo: boolean;
   onLookupPlace: () => void;
@@ -90,11 +114,45 @@ interface AccountsViewProps {
   loginWindowOpen: boolean;
 }
 
-function presenceLabel(acc: AccountPublic): {
+function presenceLabel(
+  acc: AccountPublic,
+  isRunning: boolean,
+  isQueued: boolean
+): {
   text: string;
   dotClass: string;
   textClass: string;
+  isFinished?: boolean;
 } {
+  if (acc.isBanned) {
+    return {
+      text: "Banned",
+      dotClass: "bg-destructive",
+      textClass: "text-destructive font-medium",
+    };
+  }
+  if (acc.finished) {
+    return {
+      text: "Finished",
+      dotClass: "bg-muted-foreground/50",
+      textClass: "text-muted-foreground line-through",
+      isFinished: true,
+    };
+  }
+  if (isRunning) {
+    return {
+      text: "Running",
+      dotClass: "bg-emerald-500",
+      textClass: "text-emerald-500 font-medium",
+    };
+  }
+  if (isQueued) {
+    return {
+      text: "Queued",
+      dotClass: "bg-amber-500",
+      textClass: "text-amber-500 font-medium",
+    };
+  }
   if (!acc.isValid) {
     return {
       text: "Expired",
@@ -151,6 +209,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   onBulkImport,
   bulkProgress,
   onUpdateMeta,
+  onSetAccountFinished,
   onRemoveAccount,
   onRefreshStatus,
   refreshing,
@@ -166,6 +225,16 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   onLaunchDelayChange,
   autoRejoinLaunch,
   onAutoRejoinLaunchChange,
+  smartServer,
+  onSmartServerChange,
+  usePerAccountTargets,
+  onUsePerAccountTargetsChange,
+  maxConcurrent,
+  onMaxConcurrentChange,
+  queueStatus,
+  queueBusy,
+  onStartQueue,
+  onStopQueue,
   placeInfo,
   loadingPlaceInfo,
   onLookupPlace,
@@ -209,6 +278,9 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [editingAcc, setEditingAcc] = useState<AccountPublic | null>(null);
   const [editGroup, setEditGroup] = useState("");
   const [editNotes, setEditNotes] = useState("");
+  const [editAssignedPlaceId, setEditAssignedPlaceId] = useState("");
+  const [editAssignedJobId, setEditAssignedJobId] = useState("");
+  const [editAssignedPrivateServerLink, setEditAssignedPrivateServerLink] = useState("");
 
   // Save Preset inline popover
   const [savingPresetMode, setSavingPresetMode] = useState(false);
@@ -345,7 +417,14 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAcc) return;
-    await onUpdateMeta(editingAcc.id, editGroup, editNotes);
+    await onUpdateMeta(
+      editingAcc.id,
+      editGroup,
+      editNotes,
+      editAssignedPlaceId.trim() || null,
+      editAssignedJobId.trim() || null,
+      editAssignedPrivateServerLink.trim() || null
+    );
     setEditingAcc(null);
   };
 
@@ -521,16 +600,19 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                 </th>
                 <th className="py-2.5 px-2">Account</th>
                 <th className="py-2.5 px-2 w-36">Status</th>
-                <th className="py-2.5 px-2 w-28">Group</th>
+                <th className="py-2.5 px-2 w-36">Group</th>
                 <th className="py-2.5 px-2">Notes</th>
-                <th className="py-2.5 pl-2 pr-4 w-36 text-right">Actions</th>
+                <th className="py-2.5 pl-2 pr-4 w-44 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border text-[13px]">
               {filtered.map((acc) => {
                 const checked = selectedIds.has(acc.id);
-                const status = presenceLabel(acc);
-                const isRunning = runningAccountIds.has(acc.id);
+                const isRunning =
+                  runningAccountIds.has(acc.id) ||
+                  Boolean(queueStatus?.activeAccountIds.includes(acc.id));
+                const isQueued = Boolean(queueStatus?.queuedAccountIds.includes(acc.id));
+                const status = presenceLabel(acc, isRunning, isQueued);
                 const isConfirmingRemove = confirmRemoveId === acc.id;
                 return (
                   <tr
@@ -555,25 +637,63 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                           <img
                             src={acc.avatarUrl}
                             alt={acc.username}
-                            className="w-8 h-8 rounded-md bg-muted border border-border object-cover shrink-0"
+                            className={`w-8 h-8 rounded-md bg-muted border border-border object-cover shrink-0 ${
+                              acc.finished ? "opacity-55" : ""
+                            }`}
                           />
                         ) : (
-                          <div className="w-8 h-8 rounded-md bg-secondary border border-border flex items-center justify-center text-[11.5px] font-semibold text-foreground shrink-0">
+                          <div
+                            className={`w-8 h-8 rounded-md bg-secondary border border-border flex items-center justify-center text-[11.5px] font-semibold text-foreground shrink-0 ${
+                              acc.finished ? "opacity-55" : ""
+                            }`}
+                          >
                             {acc.username.slice(0, 2).toUpperCase()}
                           </div>
                         )}
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-medium text-foreground truncate leading-tight">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span
+                              className={`font-medium truncate leading-tight ${
+                                acc.finished
+                                  ? "text-muted-foreground line-through"
+                                  : "text-foreground"
+                              }`}
+                            >
                               {acc.displayName}
                             </span>
-                            {isRunning && (
+                            {acc.isBanned && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-destructive/15 border border-destructive/40 text-[10.5px] font-medium text-destructive shrink-0 leading-none"
+                                title="Account flagged as banned or moderated"
+                              >
+                                Banned
+                              </span>
+                            )}
+                            {acc.finished && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted border border-border text-[10.5px] font-medium text-muted-foreground shrink-0 leading-none"
+                                title="Marked finished — skipped by Queue Runner"
+                              >
+                                <CheckCircle2 className="w-2.5 h-2.5" />
+                                Finished
+                              </span>
+                            )}
+                            {isRunning && !acc.finished && (
                               <span
                                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10.5px] font-medium text-emerald-500 shrink-0 leading-none"
                                 title="Active RobloxPlayerBeta.exe client detected for this account"
                               >
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                                 Running
+                              </span>
+                            )}
+                            {isQueued && !isRunning && !acc.finished && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10.5px] font-medium text-amber-500 shrink-0 leading-none"
+                                title="Waiting in Queue Runner for an available slot"
+                              >
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                                Queued
                               </span>
                             )}
                           </div>
@@ -586,16 +706,34 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                     </td>
                     <td className="py-2.5 px-2">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className={`w-2 h-2 rounded-full shrink-0 ${status.dotClass}`} />
+                        {status.isFinished ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                        ) : (
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${status.dotClass}`} />
+                        )}
                         <span className={`text-[12px] truncate ${status.textClass}`}>
                           {status.text}
                         </span>
                       </div>
                     </td>
                     <td className="py-2.5 px-2">
-                      <span className="inline-flex px-2 py-0.5 rounded-md bg-muted border border-border text-[11.5px] text-foreground">
-                        {acc.group}
-                      </span>
+                      <div className="flex flex-col items-start gap-1">
+                        <span className="inline-flex px-2 py-0.5 rounded-md bg-muted border border-border text-[11.5px] text-foreground">
+                          {acc.group}
+                        </span>
+                        {acc.assignedPlaceId && (
+                          <span
+                            className="inline-flex px-1.5 py-0.5 rounded bg-secondary border border-border font-mono text-[10.5px] text-muted-foreground max-w-[132px] truncate"
+                            title={`Assigned Place ID: ${acc.assignedPlaceId}${
+                              acc.assignedJobId ? ` · Job: ${acc.assignedJobId}` : ""
+                            }${
+                              acc.assignedPrivateServerLink ? " · Private Server link set" : ""
+                            }`}
+                          >
+                            Map: {acc.assignedPlaceId}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 px-2 text-[12.5px] text-muted-foreground max-w-[200px] truncate">
                       {acc.notes || <span className="opacity-45">—</span>}
@@ -640,13 +778,34 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                             </button>
                             <button
                               type="button"
+                              onClick={() => onSetAccountFinished(acc.id, !acc.finished)}
+                              className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                                acc.finished
+                                  ? "bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25"
+                                  : "hover:bg-secondary text-muted-foreground hover:text-foreground"
+                              }`}
+                              title={
+                                acc.finished
+                                  ? "Unmark Finished (allow launching & queueing again)"
+                                  : "Mark Finished (stops running window & lets Queue Runner auto-backfill)"
+                              }
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 setEditingAcc(acc);
                                 setEditGroup(acc.group);
                                 setEditNotes(acc.notes);
+                                setEditAssignedPlaceId(acc.assignedPlaceId || "");
+                                setEditAssignedJobId(acc.assignedJobId || "");
+                                setEditAssignedPrivateServerLink(
+                                  acc.assignedPrivateServerLink || ""
+                                );
                               }}
                               className="h-7 w-7 rounded-md hover:bg-secondary text-muted-foreground hover:text-foreground inline-flex items-center justify-center"
-                              title="Edit group & notes"
+                              title="Edit group, notes & per-account map target"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -784,7 +943,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 flex-wrap">
             <label
               className="flex items-center gap-1.5 text-[11.5px] text-foreground cursor-pointer select-none px-2.5 py-1 rounded-md bg-card border border-border"
               title="Automatically relaunch any client launched in this batch if it disconnects or closes unexpectedly"
@@ -797,6 +956,34 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
               />
               <RotateCcw className="w-3 h-3 text-muted-foreground" />
               Auto-Rejoin
+            </label>
+
+            <label
+              className="flex items-center gap-1.5 text-[11.5px] text-foreground cursor-pointer select-none px-2.5 py-1 rounded-md bg-card border border-border"
+              title="Automatically pick a low-ping, low-player public server when launching"
+            >
+              <input
+                type="checkbox"
+                checked={smartServer}
+                onChange={(e) => onSmartServerChange(e.target.checked)}
+                className="w-3.5 h-3.5 accent-foreground"
+              />
+              <Zap className="w-3 h-3 text-muted-foreground" />
+              Smart Server
+            </label>
+
+            <label
+              className="flex items-center gap-1.5 text-[11.5px] text-foreground cursor-pointer select-none px-2.5 py-1 rounded-md bg-card border border-border"
+              title="Launch each account into its own assigned Place ID / Private Server (falls back to global target if unset)"
+            >
+              <input
+                type="checkbox"
+                checked={usePerAccountTargets}
+                onChange={(e) => onUsePerAccountTargetsChange(e.target.checked)}
+                className="w-3.5 h-3.5 accent-foreground"
+              />
+              <MapPin className="w-3 h-3 text-muted-foreground" />
+              Per-Account
             </label>
 
             {presets.length > 0 && (
@@ -1212,6 +1399,85 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Queue Runner Control Strip */}
+        <div className="pt-2.5 border-t border-border/70 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-foreground shrink-0">
+              <ListOrdered className="w-3.5 h-3.5 text-muted-foreground" />
+              Queue Runner
+            </span>
+            {queueStatus?.running ? (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 font-mono tabular-nums text-[11px] font-medium text-emerald-500">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                {queueStatus.activeAccountIds.length} active ·{" "}
+                {queueStatus.queuedAccountIds.length} queued
+              </span>
+            ) : (
+              <span className="text-[11.5px] text-muted-foreground truncate">
+                Auto-backfills selected accounts up to Max concurrent (skips Finished & Banned)
+              </span>
+            )}
+            {queueStatus?.running &&
+              (queueStatus.launchedCount > 0 || queueStatus.skippedCount > 0) && (
+                <span className="text-[11px] font-mono tabular-nums text-muted-foreground hidden sm:inline">
+                  {queueStatus.launchedCount} launched
+                  {queueStatus.skippedCount > 0 ? ` · ${queueStatus.skippedCount} skipped` : ""}
+                </span>
+              )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <label className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+              <span>Max</span>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={maxConcurrent}
+                disabled={Boolean(queueStatus?.running)}
+                onChange={(e) =>
+                  onMaxConcurrentChange(
+                    Math.max(1, Math.min(30, Number(e.target.value) || 1))
+                  )
+                }
+                title="Maximum concurrent Roblox accounts kept open by the Queue Runner (1–30)"
+                className="w-14 h-7 px-2 rounded-md bg-card border border-input font-mono tabular-nums text-[12px] text-foreground disabled:opacity-50"
+              />
+            </label>
+
+            {queueStatus?.running ? (
+              <button
+                type="button"
+                disabled={queueBusy}
+                onClick={onStopQueue}
+                className="h-7 px-3 rounded-md bg-destructive/15 hover:bg-destructive hover:text-destructive-foreground border border-destructive/40 text-destructive text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-45"
+              >
+                {queueBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <StopCircle className="w-3.5 h-3.5" />
+                )}
+                Stop Queue
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={queueBusy || selectedIds.size === 0}
+                onClick={onStartQueue}
+                className="h-7 px-3 rounded-md bg-secondary hover:bg-primary hover:text-primary-foreground border border-border text-secondary-foreground text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-40"
+                title="Start Queue Runner for all selected accounts"
+              >
+                {queueBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current" />
+                )}
+                Start Queue ({selectedIds.size})
+              </button>
+            )}
+          </div>
+        </div>
       </section>
 
       {/* Add Account via Cookie Modal */}
@@ -1453,6 +1719,80 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   className="w-full h-9 px-2.5 rounded-md bg-background border border-input text-[12.5px] text-foreground"
                 />
               </div>
+
+              {/* Per-Account Map Target */}
+              <div className="pt-3 border-t border-border space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-foreground flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-muted-foreground" />
+                    Per-Account Map Target
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditAssignedPlaceId(placeId.trim());
+                        setEditAssignedJobId(jobId.trim());
+                        setEditAssignedPrivateServerLink(privateServerLink.trim());
+                      }}
+                      className="h-6 px-2 rounded bg-secondary hover:bg-accent border border-border text-[11px] font-medium text-secondary-foreground inline-flex items-center gap-1 transition-colors"
+                      title="Copy current Place ID, Job ID, and Private Server link from the Launcher bar"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy from Launcher
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditAssignedPlaceId("");
+                        setEditAssignedJobId("");
+                        setEditAssignedPrivateServerLink("");
+                      }}
+                      className="h-6 px-2 rounded bg-card hover:bg-secondary border border-border text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11.5px] text-muted-foreground mb-1">
+                    Assigned Place ID
+                  </label>
+                  <input
+                    type="text"
+                    value={editAssignedPlaceId}
+                    onChange={(e) => setEditAssignedPlaceId(e.target.value)}
+                    placeholder="e.g. 2753915549"
+                    className="w-full h-8 px-2.5 rounded-md bg-background border border-input font-mono text-[12px] text-foreground placeholder:text-muted-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-muted-foreground mb-1">
+                    Assigned Job ID
+                  </label>
+                  <input
+                    type="text"
+                    value={editAssignedJobId}
+                    onChange={(e) => setEditAssignedJobId(e.target.value)}
+                    placeholder="Optional Server Job ID"
+                    className="w-full h-8 px-2.5 rounded-md bg-background border border-input font-mono text-[12px] text-foreground placeholder:text-muted-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-muted-foreground mb-1">
+                    Assigned Private Server Link
+                  </label>
+                  <input
+                    type="text"
+                    value={editAssignedPrivateServerLink}
+                    onChange={(e) => setEditAssignedPrivateServerLink(e.target.value)}
+                    placeholder="Optional private server / share link"
+                    className="w-full h-8 px-2.5 rounded-md bg-background border border-input text-[12px] text-foreground placeholder:text-muted-foreground"
+                  />
+                </div>
+              </div>
+
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"

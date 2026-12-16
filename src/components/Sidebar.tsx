@@ -13,11 +13,21 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import type {
+  AutoCloseStatus,
   DiscordRpcStatus,
   MultiRobloxStatus,
+  QueueStatus,
   UpdateCheckResult,
   WatchdogSummary,
 } from "../types";
+
+function formatCountdown(sec: number): string {
+  const clamped = Math.max(0, Math.floor(sec));
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = clamped % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 
 export type NavTab = "accounts" | "instances" | "servers" | "settings";
 
@@ -35,6 +45,8 @@ interface SidebarProps {
   instanceCount: number;
   rejoinCount: number;
   watchdogSummary: WatchdogSummary | null;
+  queueStatus: QueueStatus | null;
+  autoCloseStatus: AutoCloseStatus | null;
   totalMemoryMb: number;
   sweeping: boolean;
   appLockEnabled: boolean;
@@ -58,6 +70,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   instanceCount,
   rejoinCount,
   watchdogSummary,
+  queueStatus,
+  autoCloseStatus,
   totalMemoryMb,
   sweeping,
   appLockEnabled,
@@ -321,6 +335,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Watchdog active</span>
             <span className="font-mono tabular-nums text-foreground">
               {rejoinCount} guarded
+            </span>
+          </div>
+        )}
+        {queueStatus?.running && (
+          <div className="flex items-center justify-between text-muted-foreground">
+            <span>Queue</span>
+            <span className="font-mono tabular-nums text-emerald-500 flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+              {queueStatus.activeAccountIds.length} active · {queueStatus.queuedAccountIds.length} queued
+            </span>
+          </div>
+        )}
+        {autoCloseStatus?.active && (
+          <div className="flex items-center justify-between text-muted-foreground">
+            <span>Auto-Close</span>
+            <span className="font-mono tabular-nums text-amber-500">
+              {formatCountdown(autoCloseStatus.remainingSec)}
             </span>
           </div>
         )}

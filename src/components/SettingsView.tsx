@@ -10,6 +10,9 @@ import {
   Keyboard,
   Radio,
   RefreshCw,
+  Moon,
+  LayoutGrid,
+  Cpu,
 } from "lucide-react";
 import type {
   AppLockStatus,
@@ -49,6 +52,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [reconnectingRpc, setReconnectingRpc] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
 
   // Encrypted Vault Backup / Restore state
   const [exportPwd, setExportPwd] = useState("");
@@ -73,11 +77,42 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setSaving(true);
     try {
       await onSave(draft);
+      setPresetNotice(null);
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2200);
     } finally {
       setSaving(false);
     }
+  };
+
+  const applyAfkOvernightPreset = () => {
+    setDraft((prev) => ({
+      ...prev,
+      autoRejoinEnabled: true,
+      autoRejoinOnDisconnect: true,
+      autoMinimizeEnabled: true,
+      autoMinimizeDelaySecs: 60,
+      ramCleanupEnabled: true,
+      ramCleanupIntervalMins: 10,
+      ramLimitMb: 2500,
+      autoResizeEnabled: true,
+      windowWidth: 640,
+      windowHeight: 360,
+    }));
+    setPresetNotice("AFK Overnight preset loaded — click Save Settings to apply.");
+  };
+
+  const applyActiveMultiWindowPreset = () => {
+    setDraft((prev) => ({
+      ...prev,
+      autoArrangeAfterRejoin: true,
+      autoMinimizeEnabled: false,
+      autoResizeEnabled: false,
+      ramCleanupEnabled: true,
+      ramCleanupIntervalMins: 10,
+      ramLimitMb: 0,
+    }));
+    setPresetNotice("Active Multi-Window preset loaded — click Save Settings to apply.");
   };
 
   const handleReconnectDiscord = async () => {
@@ -169,6 +204,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="max-w-2xl space-y-8 pb-8">
           {/* Core Engine & Automation Form */}
           <form onSubmit={handleSave} className="space-y-6">
+            {/* Quick Mode Presets */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em]">
+                  Quick Mode Presets
+                </h2>
+                {presetNotice && (
+                  <span className="text-[11.5px] text-amber-500 font-medium">
+                    {presetNotice}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={applyAfkOvernightPreset}
+                  className="p-3.5 rounded-lg border border-border bg-card hover:bg-secondary text-left transition-colors group"
+                >
+                  <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+                    <Moon className="w-4 h-4 text-muted-foreground group-hover:text-foreground transition-colors" />
+                    AFK Overnight
+                  </div>
+                  <p className="mt-1 text-[11.5px] text-muted-foreground leading-snug">
+                    Auto-Rejoin + Auto-Minimize (60s), 640×360 resize, periodic RAM cleanup (10m),
+                    and 2500 MB auto-restart guard.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={applyActiveMultiWindowPreset}
+                  className="p-3.5 rounded-lg border border-border bg-card hover:bg-secondary text-left transition-colors group"
+                >
+                  <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
+                    <LayoutGrid className="w-4 h-4 text-muted-foreground group-hover:text-foreground transition-colors" />
+                    Active Multi-Window
+                  </div>
+                  <p className="mt-1 text-[11.5px] text-muted-foreground leading-snug">
+                    Auto-Arrange after rejoin, keeps windows visible without forced resize, with
+                    periodic RAM cleanup enabled.
+                  </p>
+                </button>
+              </div>
+            </section>
+
             <section className="space-y-3">
               <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em]">
                 Multi-Instance & Watchdog
@@ -440,6 +519,202 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="w-4 h-4 accent-foreground shrink-0"
                   />
                 </label>
+              </div>
+            </section>
+
+            {/* AFK Performance & Queue */}
+            <section className="space-y-3">
+              <h2 className="text-[13.5px] font-semibold text-foreground tracking-[-0.015em] flex items-center gap-2">
+                <Cpu className="w-4 h-4" />
+                AFK Performance & Queue
+              </h2>
+
+              <div className="rounded-lg border border-border bg-card divide-y divide-border">
+                <div className="p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13px] font-medium text-foreground">
+                      Default Max Concurrent Accounts
+                    </div>
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
+                      Maximum number of Roblox clients kept running simultaneously by the Queue Runner (1–30).
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={draft.maxConcurrentAccounts}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        maxConcurrentAccounts: Math.max(
+                          1,
+                          Math.min(30, Number(e.target.value) || 1)
+                        ),
+                      })
+                    }
+                    className="w-24 h-9 px-2.5 rounded-md bg-background border border-input font-mono tabular-nums text-[12.5px] text-foreground"
+                  />
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-4">
+                  <label className="flex items-start gap-3 cursor-pointer flex-1">
+                    <input
+                      type="checkbox"
+                      checked={draft.autoMinimizeEnabled}
+                      onChange={(e) =>
+                        setDraft({ ...draft, autoMinimizeEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-foreground shrink-0 mt-0.5"
+                    />
+                    <div>
+                      <div className="text-[13px] font-medium text-foreground">
+                        Auto-Minimize Roblox windows after delay
+                      </div>
+                      <div className="text-[12px] text-muted-foreground mt-0.5">
+                        Automatically minimizes newly launched Roblox clients after they finish loading to cut GPU load.
+                      </div>
+                    </div>
+                  </label>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="number"
+                      min={5}
+                      max={3600}
+                      step={5}
+                      disabled={!draft.autoMinimizeEnabled}
+                      value={draft.autoMinimizeDelaySecs}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          autoMinimizeDelaySecs: Math.max(5, Number(e.target.value) || 60),
+                        })
+                      }
+                      className="w-20 h-9 px-2.5 rounded-md bg-background border border-input font-mono tabular-nums text-[12.5px] text-foreground disabled:opacity-45"
+                    />
+                    <span className="text-[11.5px] text-muted-foreground">sec</span>
+                  </div>
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-4">
+                  <label className="flex items-start gap-3 cursor-pointer flex-1">
+                    <input
+                      type="checkbox"
+                      checked={draft.ramCleanupEnabled}
+                      onChange={(e) =>
+                        setDraft({ ...draft, ramCleanupEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-foreground shrink-0 mt-0.5"
+                    />
+                    <div>
+                      <div className="text-[13px] font-medium text-foreground">
+                        Safe Periodic RAM Cleanup (EmptyWorkingSet)
+                      </div>
+                      <div className="text-[12px] text-muted-foreground mt-0.5">
+                        Periodically trims unused Windows working-set pages from running Roblox clients without touching game memory.
+                      </div>
+                    </div>
+                  </label>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      disabled={!draft.ramCleanupEnabled}
+                      value={draft.ramCleanupIntervalMins}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          ramCleanupIntervalMins: Math.max(1, Number(e.target.value) || 10),
+                        })
+                      }
+                      className="w-20 h-9 px-2.5 rounded-md bg-background border border-input font-mono tabular-nums text-[12.5px] text-foreground disabled:opacity-45"
+                    />
+                    <span className="text-[11.5px] text-muted-foreground">min</span>
+                  </div>
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-[13px] font-medium text-foreground">
+                      RAM Limit Auto-Restart (MB, 0 = Off)
+                    </div>
+                    <div className="text-[12px] text-muted-foreground mt-0.5">
+                      Automatically restarts a guarded Roblox client if its memory exceeds this threshold (prevents overnight memory leaks).
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="number"
+                      min={0}
+                      max={32000}
+                      step={250}
+                      value={draft.ramLimitMb}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          ramLimitMb: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="w-24 h-9 px-2.5 rounded-md bg-background border border-input font-mono tabular-nums text-[12.5px] text-foreground"
+                    />
+                    <span className="text-[11.5px] text-muted-foreground">MB</span>
+                  </div>
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-4">
+                  <label className="flex items-start gap-3 cursor-pointer flex-1">
+                    <input
+                      type="checkbox"
+                      checked={draft.autoResizeEnabled}
+                      onChange={(e) =>
+                        setDraft({ ...draft, autoResizeEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-foreground shrink-0 mt-0.5"
+                    />
+                    <div>
+                      <div className="text-[13px] font-medium text-foreground">
+                        Auto-Resize new Roblox windows
+                      </div>
+                      <div className="text-[12px] text-muted-foreground mt-0.5">
+                        Automatically resizes newly opened Roblox windows to compact dimensions for multi-instance farming.
+                      </div>
+                    </div>
+                  </label>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="number"
+                      min={320}
+                      max={3840}
+                      disabled={!draft.autoResizeEnabled}
+                      value={draft.windowWidth}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          windowWidth: Math.max(320, Number(e.target.value) || 800),
+                        })
+                      }
+                      className="w-20 h-9 px-2 rounded-md bg-background border border-input font-mono tabular-nums text-[12px] text-foreground disabled:opacity-45"
+                      title="Window width (px)"
+                    />
+                    <span className="text-[11.5px] text-muted-foreground">×</span>
+                    <input
+                      type="number"
+                      min={240}
+                      max={2160}
+                      disabled={!draft.autoResizeEnabled}
+                      value={draft.windowHeight}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          windowHeight: Math.max(240, Number(e.target.value) || 450),
+                        })
+                      }
+                      className="w-20 h-9 px-2 rounded-md bg-background border border-input font-mono tabular-nums text-[12px] text-foreground disabled:opacity-45"
+                      title="Window height (px)"
+                    />
+                  </div>
+                </div>
               </div>
             </section>
 

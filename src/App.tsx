@@ -6,6 +6,7 @@ import type {
   AccountPublic,
   AppLockStatus,
   AppSettings,
+  AutoCloseStatus,
   BulkImportProgress,
   BulkImportResult,
   DiscordRpcStatus,
@@ -14,6 +15,7 @@ import type {
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
+  QueueStatus,
   RecentPlace,
   RobloxInstallStatus,
   RobloxInstanceInfo,
@@ -51,6 +53,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   lastPlaceId: "",
   lastJobId: "",
   lastPrivateServerLink: "",
+  maxConcurrentAccounts: 5,
+  autoMinimizeEnabled: false,
+  autoMinimizeDelaySecs: 60,
+  ramCleanupEnabled: true,
+  ramCleanupIntervalMins: 10,
+  ramLimitMb: 0,
+  autoResizeEnabled: false,
+  windowWidth: 800,
+  windowHeight: 450,
 };
 
 export const App: React.FC = () => {
@@ -73,7 +84,7 @@ export const App: React.FC = () => {
 
   const [appLock, setAppLock] = useState<AppLockStatus>({ enabled: false, unlocked: false });
   const [bootLoaded, setBootLoaded] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.6.0");
+  const [appVersion, setAppVersion] = useState("1.7.0");
   const [updatePolicy, setUpdatePolicy] = useState<UpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -92,6 +103,8 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [instances, setInstances] = useState<RobloxInstanceInfo[]>([]);
   const [watchdogSummary, setWatchdogSummary] = useState<WatchdogSummary | null>(null);
+  const [queueStatus, setQueueStatus] = useState<QueueStatus | null>(null);
+  const [autoCloseStatus, setAutoCloseStatus] = useState<AutoCloseStatus | null>(null);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [selectedMonitor, setSelectedMonitor] = useState<number>(0);
 
@@ -101,6 +114,9 @@ export const App: React.FC = () => {
   const [privateServerLink, setPrivateServerLink] = useState("");
   const [launchDelayMs, setLaunchDelayMs] = useState(4000);
   const [autoRejoinLaunch, setAutoRejoinLaunch] = useState(false);
+  const [smartServer, setSmartServer] = useState(false);
+  const [usePerAccountTargets, setUsePerAccountTargets] = useState(false);
+  const [maxConcurrent, setMaxConcurrent] = useState(5);
   const [placeInfo, setPlaceInfo] = useState<PlaceInfo | null>(null);
   const [loadingPlaceInfo, setLoadingPlaceInfo] = useState(false);
   const [resolvingShareLink, setResolvingShareLink] = useState(false);
@@ -110,6 +126,9 @@ export const App: React.FC = () => {
   const [sweeping, setSweeping] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [cancellingLaunch, setCancellingLaunch] = useState(false);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [trimmingMemory, setTrimmingMemory] = useState(false);
+  const [resizingWindows, setResizingWindows] = useState(false);
   const [launchProgress, setLaunchProgress] = useState<LaunchProgressEvent | null>(null);
   const [launchErrors, setLaunchErrors] = useState<LaunchProgressEvent[]>([]);
   const [bulkProgress, setBulkProgress] = useState<BulkImportProgress | null>(null);
@@ -132,14 +151,18 @@ export const App: React.FC = () => {
 
   const refreshInstances = useCallback(async () => {
     try {
-      const [list, summary, rpcSt] = await Promise.all([
+      const [list, summary, rpcSt, qSt, acSt] = await Promise.all([
         api.listRobloxInstances(),
         api.getWatchdogSummary(),
         api.getDiscordRpcStatus(),
+        api.getQueueStatus().catch(() => null),
+        api.getAutoCloseStatus().catch(() => null),
       ]);
       setInstances(list);
       setWatchdogSummary(summary);
       setDiscordStatus(rpcSt);
+      if (qSt) setQueueStatus(qSt);
+      if (acSt) setAutoCloseStatus(acSt);
     } catch {
       // ignore polling errors
     }
@@ -159,17 +182,20 @@ export const App: React.FC = () => {
 
   const hydrateData = useCallback(async () => {
     try {
-      const [st, accs, prs, recents, sets, insts, wdSummary, mons, rpcSt] = await Promise.all([
-        api.getMultiRobloxStatus(),
-        api.listAccounts(),
-        api.listPresets(),
-        api.listRecentPlaces(),
-        api.getSettings(),
-        api.listRobloxInstances(),
-        api.getWatchdogSummary(),
-        api.listMonitors(),
-        api.getDiscordRpcStatus(),
-      ]);
+      const [st, accs, prs, recents, sets, insts, wdSummary, mons, rpcSt, qSt, acSt] =
+        await Promise.all([
+          api.getMultiRobloxStatus(),
+          api.listAccounts(),
+          api.listPresets(),
+          api.listRecentPlaces(),
+          api.getSettings(),
+          api.listRobloxInstances(),
+          api.getWatchdogSummary(),
+          api.listMonitors(),
+          api.getDiscordRpcStatus(),
+          api.getQueueStatus().catch(() => null),
+          api.getAutoCloseStatus().catch(() => null),
+        ]);
       setMultiStatus(st);
       setDiscordStatus(rpcSt);
       setAccounts(accs);
@@ -179,12 +205,15 @@ export const App: React.FC = () => {
       setInstances(insts);
       setWatchdogSummary(wdSummary);
       setMonitors(mons);
+      if (qSt) setQueueStatus(qSt);
+      if (acSt) setAutoCloseStatus(acSt);
       setSelectedMonitor(sets.preferredMonitorIndex ?? 0);
       setPlaceId(sets.lastPlaceId || "");
       setJobId(sets.lastJobId || "");
       setPrivateServerLink(sets.lastPrivateServerLink || "");
       setLaunchDelayMs(sets.launchDelayMs ?? 4000);
       setAutoRejoinLaunch(sets.autoRejoinEnabled ?? false);
+      setMaxConcurrent(sets.maxConcurrentAccounts ?? 5);
     } catch (err) {
       pushToast(`Initialization failed: ${err}`, "error");
     }
@@ -213,7 +242,7 @@ export const App: React.FC = () => {
       try {
         const [lockSt, ver] = await Promise.all([
           api.getAppLockStatus(),
-          api.getAppVersion().catch(() => "1.6.0"),
+          api.getAppVersion().catch(() => "1.7.0"),
         ]);
         if (cancelled) return;
         setAppLock(lockSt);
@@ -364,6 +393,9 @@ export const App: React.FC = () => {
         await register<RecentPlace[]>("recent-places-updated", (evt) => {
           setRecentPlaces(evt.payload);
         });
+        await register<QueueStatus>("queue-status", (evt) => {
+          setQueueStatus(evt.payload);
+        });
       } catch {
         // ignore if not in Tauri runtime
       }
@@ -374,6 +406,21 @@ export const App: React.FC = () => {
       unsubs.forEach((u) => u());
     };
   }, [isUnlocked, pushToast, refreshInstances]);
+
+  // Smooth 1s countdown tick for Auto-Close timer between backend polls
+  useEffect(() => {
+    if (!isUnlocked || !autoCloseStatus?.active) return;
+    const tick = setInterval(() => {
+      setAutoCloseStatus((prev) => {
+        if (!prev || !prev.active) return prev;
+        if (prev.remainingSec <= 1) {
+          return { active: false, remainingSec: 0 };
+        }
+        return { ...prev, remainingSec: prev.remainingSec - 1 };
+      });
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [isUnlocked, autoCloseStatus?.active]);
 
   // Handlers
   const handleUnlock = async (password: string) => {
@@ -528,11 +575,41 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleUpdateMeta = async (id: string, group: string, notes: string) => {
+  const handleUpdateMeta = async (
+    id: string,
+    group: string,
+    notes: string,
+    assignedPlaceId?: string | null,
+    assignedJobId?: string | null,
+    assignedPrivateServerLink?: string | null
+  ) => {
     try {
-      const updated = await api.updateAccountMeta(id, group, notes);
+      const updated = await api.updateAccountMeta(
+        id,
+        group,
+        notes,
+        assignedPlaceId,
+        assignedJobId,
+        assignedPrivateServerLink
+      );
       setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
       pushToast(`Updated @${updated.username}`, "success");
+    } catch (err) {
+      pushToast(String(err), "error");
+    }
+  };
+
+  const handleSetAccountFinished = async (id: string, finished: boolean) => {
+    try {
+      const updated = await api.setAccountFinished(id, finished);
+      setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
+      pushToast(
+        finished
+          ? `Marked @${updated.username} as Finished`
+          : `Unmarked @${updated.username} as Finished`,
+        "info"
+      );
+      refreshInstances();
     } catch (err) {
       pushToast(String(err), "error");
     }
@@ -669,9 +746,21 @@ export const App: React.FC = () => {
     const targetPlace = (overridePlace ?? placeId).trim();
     const targetPriv = overridePlace ? "" : privateServerLink.trim();
     const targetJob = (overrideJob ?? jobId).trim();
+    const usePerAccount = !overridePlace && usePerAccountTargets;
+    const hasAssignedTarget =
+      usePerAccount &&
+      ids.some((id) => {
+        const a = accounts.find((acc) => acc.id === id);
+        return Boolean(
+          a?.assignedPlaceId?.trim() || a?.assignedPrivateServerLink?.trim()
+        );
+      });
 
-    if (!targetPlace && !targetPriv) {
-      pushToast("Enter a Place ID, Roblox game URL, or Private Server / Share link.", "error");
+    if (!targetPlace && !targetPriv && !hasAssignedTarget) {
+      pushToast(
+        "Enter a Place ID, Roblox game URL, Private Server link, or assign per-account maps.",
+        "error"
+      );
       return;
     }
 
@@ -687,6 +776,8 @@ export const App: React.FC = () => {
         privateServerLink: targetPriv || null,
         delayMs: launchDelayMs,
         autoRejoin: autoRejoinLaunch,
+        smartServer: !overrideJob ? smartServer : false,
+        usePerAccountTargets: usePerAccount,
       });
       const okCount = res.filter((r) => r.status === "launched").length;
       const errEvents = res.filter((r) => r.status === "error");
@@ -726,6 +817,118 @@ export const App: React.FC = () => {
     } catch (err) {
       pushToast(String(err), "error");
       setCancellingLaunch(false);
+    }
+  };
+
+  const handleStartQueue = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) {
+      pushToast("Select at least one account to queue.", "error");
+      return;
+    }
+    const targetPlace = placeId.trim();
+    const targetPriv = privateServerLink.trim();
+    const targetJob = jobId.trim();
+    const hasAssignedTarget =
+      usePerAccountTargets &&
+      ids.some((id) => {
+        const a = accounts.find((acc) => acc.id === id);
+        return Boolean(
+          a?.assignedPlaceId?.trim() || a?.assignedPrivateServerLink?.trim()
+        );
+      });
+    if (!targetPlace && !targetPriv && !hasAssignedTarget) {
+      pushToast(
+        "Enter a Place ID / Private Server link or assign per-account maps first.",
+        "error"
+      );
+      return;
+    }
+
+    setQueueBusy(true);
+    try {
+      const st = await api.startQueue({
+        accountIds: ids,
+        placeId: targetPlace,
+        jobId: targetJob || null,
+        privateServerLink: targetPriv || null,
+        maxConcurrent,
+        smartServer,
+        usePerAccountTargets,
+        autoRejoin: autoRejoinLaunch,
+        delayMs: launchDelayMs,
+      });
+      setQueueStatus(st);
+      pushToast(
+        `Queue Runner started (max ${st.maxConcurrent} concurrent · ${st.queuedAccountIds.length} queued).`,
+        "success"
+      );
+      refreshInstances();
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setQueueBusy(false);
+    }
+  };
+
+  const handleStopQueue = async () => {
+    setQueueBusy(true);
+    try {
+      const st = await api.stopQueue();
+      setQueueStatus(st);
+      pushToast("Queue Runner stopped.", "info");
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setQueueBusy(false);
+    }
+  };
+
+  const handleTrimMemory = async () => {
+    setTrimmingMemory(true);
+    try {
+      const res = await api.trimRobloxMemory();
+      if (res.trimmedCount === 0) {
+        pushToast("No active Roblox clients found to clean.", "info");
+      } else {
+        pushToast(
+          `Cleaned RAM across ${res.trimmedCount} client(s) — freed ${res.freedMb.toFixed(1)} MB.`,
+          "success"
+        );
+      }
+      refreshInstances();
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setTrimmingMemory(false);
+    }
+  };
+
+  const handleResizeWindows = async (width: number, height: number) => {
+    setResizingWindows(true);
+    try {
+      const count = await api.resizeRobloxWindows(width, height);
+      pushToast(`Resized ${count} Roblox window(s) to ${width}×${height}.`, "success");
+      refreshInstances();
+    } catch (err) {
+      pushToast(String(err), "error");
+    } finally {
+      setResizingWindows(false);
+    }
+  };
+
+  const handleSetAutoCloseTimer = async (minutes: number) => {
+    try {
+      const st = await api.setAutoCloseTimer(minutes);
+      setAutoCloseStatus(st);
+      if (st.active) {
+        const label = minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`;
+        pushToast(`Auto-Close Timer armed for ${label}.`, "success");
+      } else {
+        pushToast("Auto-Close Timer disabled.", "info");
+      }
+    } catch (err) {
+      pushToast(String(err), "error");
     }
   };
 
@@ -829,6 +1032,7 @@ export const App: React.FC = () => {
       setLaunchDelayMs(saved.launchDelayMs);
       setAutoRejoinLaunch(saved.autoRejoinEnabled);
       setSelectedMonitor(saved.preferredMonitorIndex);
+      setMaxConcurrent(saved.maxConcurrentAccounts ?? 5);
       const st = await api.getMultiRobloxStatus();
       setMultiStatus(st);
       pushToast("Settings updated", "success");
@@ -893,6 +1097,8 @@ export const App: React.FC = () => {
         instanceCount={instances.length}
         rejoinCount={rejoinCount}
         watchdogSummary={watchdogSummary}
+        queueStatus={queueStatus}
+        autoCloseStatus={autoCloseStatus}
         totalMemoryMb={totalMemoryMb}
         sweeping={sweeping}
         appLockEnabled={appLock.enabled}
@@ -926,6 +1132,7 @@ export const App: React.FC = () => {
             onBulkImport={handleBulkImport}
             bulkProgress={bulkProgress}
             onUpdateMeta={handleUpdateMeta}
+            onSetAccountFinished={handleSetAccountFinished}
             onRemoveAccount={handleRemoveAccount}
             onRefreshStatus={handleRefreshAccounts}
             refreshing={refreshingAccounts}
@@ -941,6 +1148,16 @@ export const App: React.FC = () => {
             onLaunchDelayChange={setLaunchDelayMs}
             autoRejoinLaunch={autoRejoinLaunch}
             onAutoRejoinLaunchChange={setAutoRejoinLaunch}
+            smartServer={smartServer}
+            onSmartServerChange={setSmartServer}
+            usePerAccountTargets={usePerAccountTargets}
+            onUsePerAccountTargetsChange={setUsePerAccountTargets}
+            maxConcurrent={maxConcurrent}
+            onMaxConcurrentChange={setMaxConcurrent}
+            queueStatus={queueStatus}
+            queueBusy={queueBusy}
+            onStartQueue={handleStartQueue}
+            onStopQueue={handleStopQueue}
             placeInfo={placeInfo}
             loadingPlaceInfo={loadingPlaceInfo}
             onLookupPlace={() => handleLookupPlace()}
@@ -967,6 +1184,7 @@ export const App: React.FC = () => {
           <InstancesView
             instances={instances}
             watchdogSummary={watchdogSummary}
+            autoCloseStatus={autoCloseStatus}
             monitors={monitors}
             selectedMonitor={selectedMonitor}
             onSelectMonitor={setSelectedMonitor}
@@ -1018,6 +1236,11 @@ export const App: React.FC = () => {
               pushToast(`Terminated ${n} Roblox process(es)`, "info");
               refreshInstances();
             }}
+            onTrimMemory={handleTrimMemory}
+            trimmingMemory={trimmingMemory}
+            onResizeWindows={handleResizeWindows}
+            resizingWindows={resizingWindows}
+            onSetAutoCloseTimer={handleSetAutoCloseTimer}
           />
         )}
 

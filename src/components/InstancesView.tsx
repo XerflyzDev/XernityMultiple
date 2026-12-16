@@ -14,12 +14,22 @@ import {
   Monitor,
   RotateCcw,
   WifiOff,
+  Sparkles,
+  Maximize2,
+  Timer,
+  Loader2,
 } from "lucide-react";
-import type { MonitorInfo, RobloxInstanceInfo, WatchdogSummary } from "../types";
+import type {
+  AutoCloseStatus,
+  MonitorInfo,
+  RobloxInstanceInfo,
+  WatchdogSummary,
+} from "../types";
 
 interface InstancesViewProps {
   instances: RobloxInstanceInfo[];
   watchdogSummary: WatchdogSummary | null;
+  autoCloseStatus: AutoCloseStatus | null;
   monitors: MonitorInfo[];
   selectedMonitor: number;
   onSelectMonitor: (idx: number) => void;
@@ -32,6 +42,25 @@ interface InstancesViewProps {
   onCloseOne: (pid: number) => void;
   onMinimizeAll: () => void;
   onCloseAll: () => void;
+  onTrimMemory: () => Promise<void>;
+  trimmingMemory: boolean;
+  onResizeWindows: (width: number, height: number) => Promise<void>;
+  resizingWindows: boolean;
+  onSetAutoCloseTimer: (minutes: number) => Promise<void>;
+}
+
+const RESIZE_PRESETS: { label: string; width: number; height: number }[] = [
+  { label: "800×450", width: 800, height: 450 },
+  { label: "640×360", width: 640, height: 360 },
+  { label: "1024×576", width: 1024, height: 576 },
+];
+
+function formatCountdown(sec: number): string {
+  const clamped = Math.max(0, Math.floor(sec));
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = clamped % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function formatUptime(sec: number): string {
@@ -47,6 +76,7 @@ function formatUptime(sec: number): string {
 export const InstancesView: React.FC<InstancesViewProps> = ({
   instances,
   watchdogSummary,
+  autoCloseStatus,
   monitors,
   selectedMonitor,
   onSelectMonitor,
@@ -59,11 +89,24 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   onCloseOne,
   onMinimizeAll,
   onCloseAll,
+  onTrimMemory,
+  trimmingMemory,
+  onResizeWindows,
+  resizingWindows,
+  onSetAutoCloseTimer,
 }) => {
   const [renamingHwnd, setRenamingHwnd] = useState<number | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [customCols, setCustomCols] = useState(2);
   const [confirmCloseAll, setConfirmCloseAll] = useState(false);
+  const [resizePresetIdx, setResizePresetIdx] = useState(0);
+  const [autoCloseChoice, setAutoCloseChoice] = useState<string>("0");
+
+  useEffect(() => {
+    if (!autoCloseStatus?.active) {
+      setAutoCloseChoice("0");
+    }
+  }, [autoCloseStatus?.active]);
 
   useEffect(() => {
     if (instances.length === 0 && confirmCloseAll) {
@@ -97,6 +140,20 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={instances.length === 0 || trimmingMemory}
+            onClick={onTrimMemory}
+            className="h-8 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-[12px] font-medium text-foreground flex items-center gap-1.5 transition-colors disabled:opacity-40"
+            title="Safely trim working set memory across active Roblox clients (EmptyWorkingSet)"
+          >
+            {trimmingMemory ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            {trimmingMemory ? "Cleaning..." : "Clean RAM"}
+          </button>
           <button
             type="button"
             onClick={onRefresh}
@@ -149,93 +206,169 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         </div>
       </header>
 
-      {/* Window Tiling + Multi-Monitor Strip */}
-      <div className="px-5 py-3 border-b border-border bg-surface-subtle flex items-center justify-between gap-3 flex-wrap shrink-0">
-        <div className="flex items-center gap-2 flex-wrap">
-          {monitors.length > 0 && (
-            <div className="flex items-center gap-1.5 mr-1">
-              <Monitor className="w-3.5 h-3.5 text-muted-foreground" />
-              <select
-                value={selectedMonitor}
-                onChange={(e) => onSelectMonitor(Number(e.target.value))}
-                className="h-7 px-2 rounded-md bg-card border border-input text-[11.5px] text-foreground"
-                title="Target monitor for window tiling"
-              >
-                {monitors.map((m) => (
-                  <option key={m.index} value={m.index}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+      {/* Window Tiling + Multi-Monitor + Resize + Auto-Close Strip */}
+      <div className="px-5 py-3 border-b border-border bg-surface-subtle space-y-2.5 shrink-0">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            {monitors.length > 0 && (
+              <div className="flex items-center gap-1.5 mr-1">
+                <Monitor className="w-3.5 h-3.5 text-muted-foreground" />
+                <select
+                  value={selectedMonitor}
+                  onChange={(e) => onSelectMonitor(Number(e.target.value))}
+                  className="h-7 px-2 rounded-md bg-card border border-input text-[11.5px] text-foreground"
+                  title="Target monitor for window tiling"
+                >
+                  {monitors.map((m) => (
+                    <option key={m.index} value={m.index}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-          <button
-            type="button"
-            disabled={instances.length === 0}
-            onClick={() => onArrange("auto", undefined, selectedMonitor)}
-            className="h-7 px-2.5 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12px] font-medium flex items-center gap-1.5 disabled:opacity-35"
-            title="Shortcut: Ctrl+Shift+G"
-          >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            Auto Grid
-          </button>
-          <button
-            type="button"
-            disabled={instances.length === 0}
-            onClick={() => onArrange("grid_2x2", undefined, selectedMonitor)}
-            className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] disabled:opacity-40"
-          >
-            2×2
-          </button>
-          <button
-            type="button"
-            disabled={instances.length === 0}
-            onClick={() => onArrange("grid_3x2", undefined, selectedMonitor)}
-            className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] disabled:opacity-40"
-          >
-            3×2
-          </button>
-          <button
-            type="button"
-            disabled={instances.length === 0}
-            onClick={() => onArrange("side_by_side", undefined, selectedMonitor)}
-            className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] flex items-center gap-1 disabled:opacity-40"
-          >
-            <Columns2 className="w-3.5 h-3.5" />
-            Side by Side
-          </button>
-          <button
-            type="button"
-            disabled={instances.length === 0}
-            onClick={() => onArrange("cascade", undefined, selectedMonitor)}
-            className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] flex items-center gap-1 disabled:opacity-40"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Cascade
-          </button>
+            <button
+              type="button"
+              disabled={instances.length === 0}
+              onClick={() => onArrange("auto", undefined, selectedMonitor)}
+              className="h-7 px-2.5 rounded-md bg-primary hover:opacity-90 text-primary-foreground text-[12px] font-medium flex items-center gap-1.5 disabled:opacity-35"
+              title="Shortcut: Ctrl+Shift+G"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              Auto Grid
+            </button>
+            <button
+              type="button"
+              disabled={instances.length === 0}
+              onClick={() => onArrange("grid_2x2", undefined, selectedMonitor)}
+              className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] disabled:opacity-40"
+            >
+              2×2
+            </button>
+            <button
+              type="button"
+              disabled={instances.length === 0}
+              onClick={() => onArrange("grid_3x2", undefined, selectedMonitor)}
+              className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] disabled:opacity-40"
+            >
+              3×2
+            </button>
+            <button
+              type="button"
+              disabled={instances.length === 0}
+              onClick={() => onArrange("side_by_side", undefined, selectedMonitor)}
+              className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] flex items-center gap-1 disabled:opacity-40"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              Side by Side
+            </button>
+            <button
+              type="button"
+              disabled={instances.length === 0}
+              onClick={() => onArrange("cascade", undefined, selectedMonitor)}
+              className="h-7 px-2.5 rounded-md bg-card hover:bg-secondary border border-border text-foreground text-[12px] flex items-center gap-1 disabled:opacity-40"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Cascade
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11.5px] text-muted-foreground">Cols:</span>
+            <input
+              type="number"
+              min={1}
+              max={8}
+              value={customCols}
+              onChange={(e) =>
+                setCustomCols(Math.max(1, Math.min(8, Number(e.target.value) || 1)))
+              }
+              className="w-12 h-7 px-2 rounded-md bg-card border border-input font-mono tabular-nums text-[12px] text-foreground"
+            />
+            <button
+              type="button"
+              disabled={instances.length === 0}
+              onClick={() => onArrange("custom", customCols, selectedMonitor)}
+              className="h-7 px-2.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] text-secondary-foreground disabled:opacity-40"
+            >
+              Apply
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11.5px] text-muted-foreground">Cols:</span>
-          <input
-            type="number"
-            min={1}
-            max={8}
-            value={customCols}
-            onChange={(e) =>
-              setCustomCols(Math.max(1, Math.min(8, Number(e.target.value) || 1)))
-            }
-            className="w-12 h-7 px-2 rounded-md bg-card border border-input font-mono tabular-nums text-[12px] text-foreground"
-          />
-          <button
-            type="button"
-            disabled={instances.length === 0}
-            onClick={() => onArrange("custom", customCols, selectedMonitor)}
-            className="h-7 px-2.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] text-secondary-foreground disabled:opacity-40"
-          >
-            Apply
-          </button>
+        {/* Resize Quick Selector & Auto-Close Timer */}
+        <div className="pt-2.5 border-t border-border/60 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <Maximize2 className="w-3.5 h-3.5 text-muted-foreground" />
+            <span className="text-[11.5px] text-muted-foreground">Resize:</span>
+            <select
+              value={resizePresetIdx}
+              onChange={(e) => setResizePresetIdx(Number(e.target.value))}
+              className="h-7 px-2 rounded-md bg-card border border-input font-mono text-[11.5px] text-foreground"
+              title="Target window dimensions for active Roblox clients"
+            >
+              {RESIZE_PRESETS.map((preset, idx) => (
+                <option key={preset.label} value={idx}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={instances.length === 0 || resizingWindows}
+              onClick={() => {
+                const p = RESIZE_PRESETS[resizePresetIdx] ?? RESIZE_PRESETS[0];
+                onResizeWindows(p.width, p.height);
+              }}
+              className="h-7 px-2.5 rounded-md bg-secondary hover:bg-accent border border-border text-[11.5px] font-medium text-secondary-foreground disabled:opacity-40 transition-colors"
+            >
+              {resizingWindows ? "Resizing..." : "Apply Resize"}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Timer className="w-3.5 h-3.5 text-muted-foreground" />
+            <span className="text-[11.5px] text-muted-foreground">Auto Close:</span>
+            <select
+              value={
+                autoCloseStatus?.active
+                  ? autoCloseChoice === "0"
+                    ? "active"
+                    : autoCloseChoice
+                  : "0"
+              }
+              onChange={(e) => {
+                const mins = Number(e.target.value);
+                if (!Number.isNaN(mins)) {
+                  setAutoCloseChoice(String(mins));
+                  onSetAutoCloseTimer(mins);
+                }
+              }}
+              className="h-7 px-2 rounded-md bg-card border border-input text-[11.5px] text-foreground"
+              title="Automatically terminate all Roblox instances after a set duration"
+            >
+              <option value="0">Off</option>
+              {autoCloseStatus?.active && autoCloseChoice === "0" && (
+                <option value="active" disabled>
+                  Active
+                </option>
+              )}
+              <option value="60">1h</option>
+              <option value="120">2h</option>
+              <option value="240">4h</option>
+              <option value="480">8h</option>
+            </select>
+            {autoCloseStatus?.active && (
+              <span
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-amber-500/15 border border-amber-500/35 font-mono tabular-nums text-[11.5px] font-medium text-amber-500"
+                title="Remaining time until all Roblox clients are closed"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                {formatCountdown(autoCloseStatus.remainingSec)}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 

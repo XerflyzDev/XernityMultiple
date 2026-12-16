@@ -946,3 +946,53 @@ pub async fn get_public_servers(
         servers,
     })
 }
+
+/// Checks Roblox's public user profile endpoint to determine whether `user_id` is banned/terminated.
+/// Returns `None` on network or transient errors so callers never overwrite ban state spuriously.
+pub async fn check_user_is_banned(user_id: u64) -> Option<bool> {
+    let client = http_client().ok()?;
+    let resp = client
+        .get(format!("https://users.roblox.com/v1/users/{}", user_id))
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    #[derive(Deserialize)]
+    struct UserProfileResp {
+        #[serde(rename = "isBanned")]
+        is_banned: Option<bool>,
+    }
+
+    let parsed: UserProfileResp = resp.json().await.ok()?;
+    parsed.is_banned
+}
+
+/// Picks the best public server for `place_input` by requesting ascending-population non-full servers,
+/// filtering to `playing < max_players`, and sorting by lowest ping then lowest player count.
+pub async fn pick_smart_server(place_input: &str) -> Result<PublicServerItem, String> {
+    let page =
+        get_public_servers(place_input, None, Some("Asc".to_string()), Some(true)).await?;
+    let mut candidates: Vec<PublicServerItem> = page
+        .servers
+        .into_iter()
+        .filter(|s| {
+            s.max_players > 0
+                && s.playing < s.max_players
+                && uuid::Uuid::parse_str(&s.id).is_ok()
+        })
+        .collect();
+    candidates.sort_by(|a, b| {
+        a.ping
+            .unwrap_or(999)
+            .cmp(&b.ping.unwrap_or(999))
+            .then_with(|| a.playing.cmp(&b.playing))
+    });
+    candidates
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No available public servers with open slots found.".to_string())
+}

@@ -10,21 +10,23 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::ProcessStatus::{
+    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
     IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    ShowWindow, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +68,13 @@ pub struct RobloxInstallStatus {
     pub installed: bool,
     pub updating: bool,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryTrimResult {
+    pub trimmed_count: usize,
+    pub freed_mb: f64,
 }
 
 /// Verifies that an open process handle belongs to `RobloxPlayerBeta.exe`.
@@ -605,6 +614,95 @@ pub fn minimize_all_roblox() -> Result<usize, String> {
     let mut count = 0;
     for inst in instances {
         if inst.hwnd != 0 && minimize_window(inst.hwnd).is_ok() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn query_working_set_bytes(hproc: HANDLE) -> usize {
+    let mut pmc = PROCESS_MEMORY_COUNTERS {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            hproc,
+            &mut pmc,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+        .as_bool()
+    };
+    if ok {
+        pmc.WorkingSetSize
+    } else {
+        0
+    }
+}
+
+/// Safely trims unused physical RAM working set pages from running `RobloxPlayerBeta.exe` processes
+/// using the standard Win32 `K32EmptyWorkingSet` API (no memory injection or FastFlag changes).
+pub fn trim_roblox_memory() -> Result<MemoryTrimResult, String> {
+    let pids = list_roblox_pids();
+    let mut trimmed_count = 0usize;
+    let mut freed_bytes: u64 = 0;
+
+    for pid in pids {
+        unsafe {
+            let Ok(hproc) =
+                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, pid)
+            else {
+                continue;
+            };
+            if is_handle_roblox_process(hproc) {
+                let before = query_working_set_bytes(hproc);
+                if K32EmptyWorkingSet(hproc).as_bool() {
+                    trimmed_count += 1;
+                    let after = query_working_set_bytes(hproc);
+                    let delta = before.saturating_sub(after) as u64;
+                    freed_bytes = freed_bytes.saturating_add(delta);
+                }
+            }
+            let _ = CloseHandle(hproc);
+        }
+    }
+
+    let freed_mb = ((freed_bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0;
+    Ok(MemoryTrimResult {
+        trimmed_count,
+        freed_mb,
+    })
+}
+
+pub fn resize_window(hwnd_val: usize, width: i32, height: i32) -> Result<(), String> {
+    let w = width.clamp(320, 3840);
+    let h = height.clamp(240, 2160);
+    let hwnd = verify_roblox_hwnd(hwnd_val)?;
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            w,
+            h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .map_err(|e| format!("Failed to resize window: {}", e))?;
+    }
+    Ok(())
+}
+
+pub fn resize_roblox_windows(width: i32, height: i32) -> Result<usize, String> {
+    let w = width.clamp(320, 3840);
+    let h = height.clamp(240, 2160);
+    let instances = list_roblox_instances();
+    let mut count = 0usize;
+    for inst in instances {
+        if inst.hwnd != 0 && resize_window(inst.hwnd, w, h).is_ok() {
             count += 1;
         }
     }

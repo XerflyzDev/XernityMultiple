@@ -3,15 +3,19 @@ import type {
   AccountPublic,
   AppLockStatus,
   AppSettings,
+  AutoCloseStatus,
   BackupImportSummary,
   BulkImportResult,
   DiscordRpcStatus,
   GamePreset,
   LaunchProgressEvent,
   LaunchRequest,
+  MemoryTrimResult,
   MonitorInfo,
   MultiRobloxStatus,
   PlaceInfo,
+  QueueStartRequest,
+  QueueStatus,
   RecentPlace,
   ReleaseUpdateInfo,
   ResolvedShareLink,
@@ -67,8 +71,24 @@ export const api = {
     }),
   openBrowserLogin: (group?: string) =>
     invoke<void>("open_browser_login", { group: group || null }),
-  updateAccountMeta: (id: string, group: string, notes: string) =>
-    invoke<AccountPublic>("update_account_meta", { id, group, notes }),
+  updateAccountMeta: (
+    id: string,
+    group: string,
+    notes: string,
+    assignedPlaceId?: string | null,
+    assignedJobId?: string | null,
+    assignedPrivateServerLink?: string | null
+  ) =>
+    invoke<AccountPublic>("update_account_meta", {
+      id,
+      group,
+      notes,
+      assignedPlaceId: assignedPlaceId || null,
+      assignedJobId: assignedJobId || null,
+      assignedPrivateServerLink: assignedPrivateServerLink || null,
+    }),
+  setAccountFinished: (id: string, finished: boolean) =>
+    invoke<AccountPublic>("set_account_finished", { id, finished }),
   removeAccount: (id: string) => invoke<void>("remove_account", { id }),
   refreshAccountsStatus: () => invoke<AccountPublic[]>("refresh_accounts_status"),
 
@@ -96,6 +116,12 @@ export const api = {
   launchAccounts: (req: LaunchRequest) =>
     invoke<LaunchProgressEvent[]>("launch_accounts", { req }),
   cancelBatchLaunch: () => invoke<void>("cancel_batch_launch"),
+
+  // Queue Runner
+  startQueue: (req: QueueStartRequest) =>
+    invoke<QueueStatus>("start_queue", { req }),
+  stopQueue: () => invoke<QueueStatus>("stop_queue"),
+  getQueueStatus: () => invoke<QueueStatus>("get_queue_status"),
 
   // Discord Rich Presence (read-only built-in status & reconnect)
   getDiscordRpcStatus: () => invoke<DiscordRpcStatus>("get_discord_rpc_status"),
@@ -154,4 +180,10 @@ export const api = {
       customCols: customCols || null,
       monitorIndex: monitorIndex ?? null,
     }),
+  trimRobloxMemory: () => invoke<MemoryTrimResult>("trim_roblox_memory"),
+  resizeRobloxWindows: (width: number, height: number) =>
+    invoke<number>("resize_roblox_windows", { width, height }),
+  setAutoCloseTimer: (minutes: number) =>
+    invoke<AutoCloseStatus>("set_auto_close_timer", { minutes }),
+  getAutoCloseStatus: () => invoke<AutoCloseStatus>("get_auto_close_status"),
 };
